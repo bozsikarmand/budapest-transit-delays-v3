@@ -1,0 +1,43 @@
+/**
+ * KFG_COLLECTOR wrangler konfiguracio.
+ *
+ * Free-tier szabalyok, amikhez ez a konfig tartja magat:
+ *  - 1 db cron trigger (multiplexer): a perc-ticken belul dől el,
+ *    hogy perc/3p/15p/orai/napi feladat fut-e (max 5 trigger / account);
+ *  - KV iras: ~4-5k/nap (limit 100k/nap);
+ *  - D1 iras: kotegeles, ~12k sor/nap (limit 100k sor/nap);
+ *  - CPU: <10 ms / invocation (limit free tieren) -> fazis 2: szeletelt parse.
+ *
+ * A <...> helyorzeket a `scripts/provision.sh` tolti ki
+ * (wrangler kv namespace create + d1 create kimeneteből).
+ */
+{
+  "name": "kesesfigyelo-collector",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-15",
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "RT_RAW",
+      "id": "86a4271d438842cab586d449d7d4d304"
+    },
+    {
+      "binding": "SEEN",
+      "id": "903c3f4f17ef4781b991474f180a5108"
+    },
+    {
+      "binding": "META",
+      "id": "54ffc48b8846452bb561b99ef3797e96"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kesesfigyelo",
+      "database_id": "3ad21ee8-9d68-4a33-9967-ca3293b01696",
+      "migrations_dir": "../../d1/migrations"
+    }
+  ]
+}

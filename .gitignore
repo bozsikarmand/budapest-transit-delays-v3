@@ -1,0 +1,9 @@
+node_modules/
+.dev.vars
+.wrangler/
+dist/
+*.local.md
+
+# BKK minta-feedek (nagy binárisok, ne kerüljenek gitbe)
+samples/*.pb
+samples/*.bin

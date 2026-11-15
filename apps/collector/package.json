@@ -1,0 +1,22 @@
+{
+  "name": "kesesfigyelo-collector",
+  "version": "3.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "tail": "wrangler tail",
+    "types": "wrangler types",
+    "db:local": "wrangler d1 migrations apply kesesfigyelo --local",
+    "db:remote": "wrangler d1 migrations apply kesesfigyelo --remote",
+    "types:check": "tsc --noEmit",
+    "measure": "tsx scripts/measure-feeds.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^4.20251115.0",
+    "tsx": "^4.19.0",
+    "typescript": "^5.6.0",
+    "wrangler": "^4.16.0"
+  }
+}

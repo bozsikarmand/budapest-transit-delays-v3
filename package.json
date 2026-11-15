@@ -1,0 +1,16 @@
+{
+  "name": "kesesfigyelo-v3",
+  "version": "3.0.0",
+  "private": true,
+  "description": "Késésfigyelő v3 – BKK késésfigyelő a Cloudflare free tieren (0 Ft fenntartás)",
+  "workspaces": [
+    "apps/*"
+  ],
+  "scripts": {
+    "dev": "npm run dev --workspace kesesfigyelo-collector",
+    "measure": "npm run measure --workspace kesesfigyelo-collector"
+  },
+  "allowScripts": {
+    "workerd@1.20261113.1": true
+  }
+}
