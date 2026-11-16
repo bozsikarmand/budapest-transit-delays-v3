@@ -45,6 +45,10 @@ npm run db:local --workspace kesesfigyelo-collector      # lokális migráció
   adatokhoz mindig `--remote` kell, különben üres listát látunk.
 - A Workers Logs (tail) a cron-invocationöket is mutatja; a multiplexer
   tick-logja (`[kfg] tick …`) az első percben látható.
+- **Domain az armands.dev alatt:** a zónában `*.armands.dev` wildcard megy
+  Cloudflare Tunnelbe, ezért a Workers **Custom Domain attach nem működik**
+  (530/1033) – `routes = ["kesesfigyelo.armands.dev/*"]` kell a
+  wrangler.jsonc-be (a route az edge-en lefut, az originig nem jut el).
 
 ## Free-tier fegyelem – EZEKNEK a korlátoknak tervezünk
 

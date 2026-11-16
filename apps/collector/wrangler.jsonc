@@ -18,6 +18,12 @@
   "triggers": {
     "crons": ["* * * * *"]
   },
+  "routes": [
+    {
+      "pattern": "kesesfigyelo.armands.dev/*",
+      "zone_name": "armands.dev"
+    }
+  ],
   "kv_namespaces": [
     {
       "binding": "RT_RAW",
@@ -38,6 +44,12 @@
       "database_name": "kesesfigyelo",
       "database_id": "3ad21ee8-9d68-4a33-9967-ca3293b01696",
       "migrations_dir": "../../d1/migrations"
+    }
+  ],
+  "r2_buckets": [
+    {
+      "binding": "STATIC",
+      "bucket_name": "kesesfigyelo-static"
     }
   ]
 }

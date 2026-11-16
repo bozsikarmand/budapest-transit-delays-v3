@@ -60,11 +60,32 @@ a **realcity kiterjesztésben** (STU mező 1006). A késés tehát:
 egyezéssel (a BKK RT trip_id == statikus trip_id). A horgony nélküli járatok
 a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
+## Fogyasztás vs. free tier (tervezett, 2026-os limitjekkel)
+
+| Erőforrás | Limit | A v3 fogyasztása | Arány |
+|---|---|---|---|
+| Workers request | 100 000/nap | 1 440 cron/nap (+web cache-csel) | ~2% |
+| Workers CPU | 10 ms/invocation | ~6–8 ms/perc; guard szeletel csúcson | ráéréses |
+| D1 írás | 100 000 sor/nap | ~28k sor/nap (törléssel együtt) | ~28% |
+| D1 olvasás | 5M sor/nap | <10k sor/nap | <1% |
+| D1 tárhely | 500 MB/db | ~150 MB, a line_day +4 MB/év | ~30% |
+| KV írás | 100 000/nap | ~7–8k/nap | ~8% |
+| KV tárhely | 1 GB | ~150 MB élő | ~15% |
+| R2 | 10 GB, olvasás 10M/hó | 2×5,6 MB/nap, 7 napos lejárattal | ~0% |
+| Pages build | 500/hó | 1 éjjeli | 6% |
+| GitHub Actions | 2 000 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | 6% / 0% |
+
+## Éles példány
+
+- **Státusz-oldal (gyűjtő):** https://kesesfigyelo.armands.dev/ – élő percdoboz,
+  üzemidő, top késett vonalak (a teljes 9 oldalas UI a fázis 4-ben jön)
+- **JSON:** `/api/status` · **ping:** `/healthz`
+
 ## Állapot
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, nyers KV, fetch_log + heartbeat (D1 batch), multiplexer, `/` és `/healthz` végpontok, deployolva
 - ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés!), perc-doboz (`minute_compact`), órai (`line_hour`) és napi (`line_day`) levezetés, retenciós takarítás, `latest:vp` térkép-KV, szeletelt parse CPU-guarddal – élesben működik
-- ⬜ Fázis 3: statikus GTFS GitHub Actions-ből + a `pending_json` teljes körű feloldása (statikus horgony)
+- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) R2-ben (`kesesfigyelo-static`, 7 napos lejárattal), resolver az órai levezetésben (offline teszt: 99,8% feloldás), GH Actions workflow kész – **a repo létrehozása + `CLOUDFLARE_API_TOKEN` secret a felhasználóra vár**
 - ⬜ Fázis 4: Astro + MDX frontend (nicelydone UI), 9 oldal
 - ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe, riasztás-tábla
 - ⬜ Fázis 6: keményítés – cache, rate limit, adatminőség oldal, MDX módszertan

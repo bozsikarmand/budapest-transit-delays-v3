@@ -19,6 +19,7 @@ import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
 import { decodeFeed } from './gtfsrt';
 import { completePending, callbacksFor, DECODE_GUARD_MS, savePending } from './parseChain';
+import { budapestMidnightUtc, resolveHour, StaticLookup, type PendEntry } from './resolver';
 
 interface TaskContext {
   env: Env;
@@ -187,9 +188,9 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
   const toKey = `${day} ${String(hour).padStart(2, '0')}:59`;
 
   const rows = await env.DB.prepare(
-    `SELECT minute_key, lines_json FROM minute_compact
+    `SELECT minute_key, lines_json, pending_json FROM minute_compact
      WHERE minute_key BETWEEN ? AND ? ORDER BY minute_key`,
-  ).bind(fromKey, toKey).all<{ minute_key: string; lines_json: string }>();
+  ).bind(fromKey, toKey).all<{ minute_key: string; lines_json: string; pending_json: string | null }>();
 
   if (!rows.results || rows.results.length === 0) {
     console.log(`[kfg] rollups: üres óra ${day} ${hour}ó`);
@@ -197,8 +198,9 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
   }
 
   // Vonalanként összeolvasztás (a perces mediánokból órai közelítés)
-  interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number }
+  interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
   const byRoute = new Map<string, Agg>();
+  const pends: PendEntry[] = [];
   for (const row of rows.results) {
     let parsed: { lines: Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }> };
     try {
@@ -206,10 +208,17 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     } catch {
       continue;
     }
+    if (row.pending_json) {
+      try {
+        pends.push(...(JSON.parse(row.pending_json) as PendEntry[]));
+      } catch {
+        // sérült pending – átugorjuk
+      }
+    }
     for (const [route, s] of Object.entries(parsed.lines)) {
       let a = byRoute.get(route);
       if (!a) {
-        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0 };
+        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0 };
         byRoute.set(route, a);
       }
       a.n += s.n;
@@ -220,6 +229,49 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
       a.late += s.late;
       a.veh += s.veh;
     }
+  }
+
+  // Statikus feloldás: a pending járatok késése a napi artifactből (R2).
+  // Ha ez kihagy (artifact hiány / hiba), az óra az extension-lefedettséggel
+  // marad – a resolve:* META-kulcsokból az adatminőség oldal mutatja.
+  try {
+    const byDate = new Map<string, PendEntry[]>();
+    for (const p of pends) {
+      const arr = byDate.get(p.d) ?? [];
+      arr.push(p);
+      byDate.set(p.d, arr);
+    }
+    for (const [svcDate, list] of byDate) {
+      const obj = await env.STATIC.get(`stop_times_${svcDate}.bin`);
+      if (!obj) {
+        console.warn(`[kfg] resolver: nincs artifact a ${svcDate}-hez`);
+        continue;
+      }
+      const t0 = Date.now();
+      const lookup = StaticLookup.parse(await obj.arrayBuffer());
+      const { delays, failed } = resolveHour(lookup, list, budapestMidnightUtc);
+      for (const d of delays) {
+        let a = byRoute.get(d.route);
+        if (!a) {
+          a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0 };
+          byRoute.set(d.route, a);
+        }
+        a.n += 1;
+        a.sumAvg += d.delay;
+        a.meds.push(d.delay);
+        a.max = Math.max(a.max, d.delay);
+        if (d.delay >= 300) a.late += 1;
+        a.res += 1;
+      }
+      console.log(`[kfg] resolver: ${svcDate} – ${list.length - failed}/${list.length} feloldva, parse ${Date.now() - t0} ms`);
+      await env.META.put(
+        `resolve:${day} ${String(hour).padStart(2, '0')}`,
+        JSON.stringify({ total: list.length, resolved: list.length - failed, failed }),
+        { expirationTtl: 40 * 24 * 3600 },
+      );
+    }
+  } catch (e) {
+    console.error(`[kfg] resolver hiba (${day} ${hour}ó) – extension-only óra:`, e);
   }
 
   // Megálló-toplista: az óra 60 perces kulcsának olvasztása
@@ -264,18 +316,19 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
       : null;
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO line_hour (day, hour, route_id, n, avg, med, p90, max, late, veh, stops_json)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO line_hour (day, hour, route_id, n, avg, med, p90, max, late, veh, stops_json, res_n)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(day, hour, route_id) DO UPDATE SET
            n = excluded.n, avg = excluded.avg, med = excluded.med, p90 = excluded.p90,
            max = excluded.max, late = excluded.late, veh = excluded.veh,
-           stops_json = excluded.stops_json, updated_at = excluded.updated_at`,
+           stops_json = excluded.stops_json, res_n = excluded.res_n, updated_at = excluded.updated_at`,
       ).bind(
         day, hour, route, a.n,
         a.n > 0 ? Math.round(a.sumAvg / a.n) : 0,
         a.meds[Math.floor(a.meds.length / 2)] ?? 0,
         a.p90, a.max, a.late, a.veh,
         stopsJson,
+        a.res,
       ),
     );
   }
@@ -302,17 +355,17 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
 
   // 1) line_day levezetés az órai sorokból
   const hours = await env.DB.prepare(
-    `SELECT route_id, n, avg, med, p90, max, late, veh, stops_json
+    `SELECT route_id, n, avg, med, p90, max, late, veh, stops_json, res_n
      FROM line_hour WHERE day = ?`,
-  ).bind(day).all<{ route_id: string; n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number; stops_json: string | null }>();
+  ).bind(day).all<{ route_id: string; n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number; stops_json: string | null; res_n: number }>();
 
   if (hours.results && hours.results.length > 0) {
-    interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; stops: Map<string, { sum: number; n: number }> }
+    interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number; stops: Map<string, { sum: number; n: number }> }
     const byRoute = new Map<string, Agg>();
     for (const h of hours.results) {
       let a = byRoute.get(h.route_id);
       if (!a) {
-        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, stops: new Map() };
+        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0, stops: new Map() };
         byRoute.set(h.route_id, a);
       }
       a.n += h.n;
@@ -322,6 +375,7 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
       a.max = Math.max(a.max, h.max);
       a.late += h.late;
       a.veh += h.veh;
+      a.res += h.res_n;
       if (h.stops_json) {
         try {
           for (const s of JSON.parse(h.stops_json) as Array<{ stop: string; sum: number; n: number }>) {
@@ -347,17 +401,17 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
       );
       stmts.push(
         env.DB.prepare(
-          `INSERT INTO line_day (day, route_id, n, avg, med, p90, max, late, veh, stops_json)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `INSERT INTO line_day (day, route_id, n, avg, med, p90, max, late, veh, stops_json, res_n)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
            ON CONFLICT(day, route_id) DO UPDATE SET
              n = excluded.n, avg = excluded.avg, med = excluded.med, p90 = excluded.p90,
              max = excluded.max, late = excluded.late, veh = excluded.veh,
-             stops_json = excluded.stops_json, updated_at = excluded.updated_at`,
+             stops_json = excluded.stops_json, res_n = excluded.res_n, updated_at = excluded.updated_at`,
         ).bind(
           day, route, a.n,
           a.n > 0 ? Math.round(a.sumAvg / a.n) : 0,
           a.meds[Math.floor(a.meds.length / 2)] ?? 0,
-          a.p90, a.max, a.late, a.veh, stopsJson,
+          a.p90, a.max, a.late, a.veh, stopsJson, a.res,
         ),
       );
     }

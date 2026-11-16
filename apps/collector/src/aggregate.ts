@@ -29,6 +29,8 @@ interface StopAcc {
 
 interface PendTrip {
   t: string; // trip_id
+  r: string; // route_id (a feloldáskor az aggregáláshoz)
+  d: string; // start_date YYYYMMDD (a szolgáltatási nap)
   s: number | null; // stop_sequence
   e: number; // becsült indulás (epoch mp)
 }
@@ -45,7 +47,9 @@ export class MinuteAccumulator {
     const route = resolveRouteId(rec.tripId, rec.routeId);
     if (rec.delay === null) {
       // menetrendi horgony hiányzik – statikus feloldásra vár (fázis 3)
-      if (rec.pend) this.pends.push({ t: rec.tripId, s: rec.pend.stopSeq, e: rec.pend.estDep });
+      if (rec.pend && rec.startDate) {
+        this.pends.push({ t: rec.tripId, r: route, d: rec.startDate, s: rec.pend.stopSeq, e: rec.pend.estDep });
+      }
       return;
     }
     let acc = this.lines.get(route);

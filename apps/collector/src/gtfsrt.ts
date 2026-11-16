@@ -86,6 +86,8 @@ export interface TripUpdateRecord {
   tripId: string;
   routeId: string;
   vehicleId: string;
+  /** TripDescriptor.start_date (YYYYMMDD) – a statikus feloldáshoz kell. */
+  startDate: string;
   /** A jármű késése: az STU késleltetések mediánja (mp); null = menetrendi horgony hiányzik. */
   delay: number | null;
   /** Megállónkénti késleltetés a toplistához. */
@@ -208,6 +210,7 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
   let tripId = '';
   let routeId = '';
   let vehicleId = '';
+  let startDate = '';
   const delays: number[] = [];
   // stop_id dekódolás lustán: csak késett járásnál kell (a TextDecoder dominálna)
   const stopBytesDelays: Array<{ b: Uint8Array; d: number }> = [];
@@ -241,6 +244,7 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
           tp = tstart + tlen;
           if (tf === 1) tripId = asText(bytes.subarray(tstart, tp));
           else if (tf === 5) routeId = asText(bytes.subarray(tstart, tp));
+          else if (tf === 3) startDate = asText(bytes.subarray(tstart, tp));
         } else {
           tp = skipValue(bytes, tp, tw);
         }
@@ -284,7 +288,7 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
       if (est !== null) pend = { stopSeq: firstStu.stopSeq, estDep: est };
     }
     if (pend === null) return null;
-    return { tripId, routeId, vehicleId, delay: null, stopDelays: [], pend };
+    return { tripId, routeId, vehicleId, startDate, delay: null, stopDelays: [], pend };
   }
   delays.sort((a, b) => a - b);
   const delay = delays[Math.floor(delays.length / 2)];
@@ -294,7 +298,7 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
     stopDelays = stopBytesDelays.map((s) => ({ stopId: asText(s.b), delay: s.d }));
   }
 
-  return { tripId, routeId, vehicleId, delay, stopDelays, pend: null };
+  return { tripId, routeId, vehicleId, startDate, delay, stopDelays, pend: null };
 }
 
 // ---------------------------------------------------------------------------

@@ -12,8 +12,10 @@ export interface Env {
   SEEN: KVNamespace;
   /** Parse-kurzor, rate-limitek, egyéb munkaállapot (fázis 2-től). */
   META: KVNamespace;
-  /** D1: fetch_log, heartbeat, config. */
+  /** D1: fetch_log, heartbeat, config, minute_compact, line_hour, line_day. */
   DB: D1Database;
+  /** R2: statikus GTFS artifactek (stop_times_YYYYMMDD.bin, stops/routes.json). */
+  STATIC: R2Bucket;
   /** BKK OpenData API kulcs (titok – SOSEM naplózható!). */
   BKK_API_KEY: string;
   /** Kulcs paraméter neve (BKK: 'key'). */
