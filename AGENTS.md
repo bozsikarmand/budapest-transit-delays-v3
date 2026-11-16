@@ -27,6 +27,16 @@ npm run db:local --workspace kesesfigyelo-collector      # lokális migráció
 Ütemezett futtatás dev-ben: `curl "localhost:8787/__scheduled?cron=*+*+*+*+*"`
 (dev-et `--test-scheduled` nélkül indítva az `/__scheduled` 404-et ad!)
 
+## BKK GTFS-RT sajátosságok (fontos!)
+
+- A BKK **NEM tölti** a `StopTimeEvent.delay`-t és a `TripUpdate.delay`-t.
+- A menetrendi horgony az STU **1006** mezőjében (realcity kiterjesztés):
+  scheduled_arrival=1, scheduled_departure=2 – de csak ~14% of STU-hoz.
+- Késésképlet: `késés_mp = becsült indulás − menetrendi indulás`.
+- A statikus pótláshoz: a BKK RT trip_id == statikus GTFS trip_id
+  (közvetlen egyezés, a v2 `kfg_trip_map` is így épült).
+- A horgony nélküli járatok `pending_json`-ba mennek, fázis 3 oldja fel.
+
 ## Éles üzemeltetési tapasztalatok (2026-11-15)
 
 - **Cron-propagáció**: új trigger regisztrációja után az első tüzelés

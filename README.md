@@ -43,25 +43,31 @@ KV:  RT_RAW (nyers, 3h) · SEEN (dedup, 48h) · META (kurzor, rate-limit)
 
 ## Mért adatok (2026-11-15, éjszakai off-peak)
 
-| Feed | Méret | Entitás | top-scan CPU |
-|---|---|---|---|
-| TripUpdates | 0,5 MB | ~480 | 0,15 ms |
-| VehiclePositions | 0,05 MB | ~350 | 0,1 ms |
-| Alerts | 0,08 MB | ~50 | 0,01 ms |
+| Feed | Méret | Entitás | top-scan CPU | teljes decode (steady) |
+|---|---|---|---|---|
+| TripUpdates | 0,5 MB | ~480 | 0,15 ms | ~5 ms |
+| VehiclePositions | 0,05 MB | ~350 | 0,1 ms | ~0,9 ms |
+| Alerts | 0,08 MB | ~50 | 0,01 ms | ~0,5 ms |
 
-Csúcsidőben ~3–5×-es növekedésre számítunk; a teljes decode egy
-invocationön belül így is reális (~2–5 ms), a szeletelt parse-lánc
-(fázis 2) a csúcsbiztosíték. Minta-feedek: `npm run measure`
-(`samples/` alá menti, gitignore-olva).
+Csúcsidőben ~3–5×-es növekedésre számítunk; a 6 ms-es decode-guard ilyenkor
+szeletel (META pend + következő perces folytatás). Minta-feedek: `npm run measure`.
+
+**Kritikus BKK-sajátosság (a v2-ből portolva):** a BKK **nem tölti** a GTFS-RT
+`delay` mezőt, és az STU-k mindössze ~14%-ához küldi el a menetrendi horgonyt
+a **realcity kiterjesztésben** (STU mező 1006). A késés tehát:
+`késés_mp = becsült indulás − menetrendi indulás`, ahol a horgony forrása
+(1) realcity kiterjesztés, (2) [fázis 3] statikus GTFS közvetlen trip_id
+egyezéssel (a BKK RT trip_id == statikus trip_id). A horgony nélküli járatok
+a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
 ## Állapot
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, nyers KV, fetch_log + heartbeat (D1 batch), multiplexer, `/` és `/healthz` végpontok, deployolva
-- ⬜ Fázis 2: szeletelt protobuf parse-lánc, perc-aggregálás, `minute_compact` / `line_hour` / `line_day`
-- ⬜ Fázis 3: statikus GTFS GitHub Actions-ből
+- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés!), perc-doboz (`minute_compact`), órai (`line_hour`) és napi (`line_day`) levezetés, retenciós takarítás, `latest:vp` térkép-KV, szeletelt parse CPU-guarddal – élesben működik
+- ⬜ Fázis 3: statikus GTFS GitHub Actions-ből + a `pending_json` teljes körű feloldása (statikus horgony)
 - ⬜ Fázis 4: Astro + MDX frontend (nicelydone UI), 9 oldal
-- ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe
-- ⬜ Fázis 6: keményítés – retenciós takarítás, cache, MDX módszertan
+- ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe, riasztás-tábla
+- ⬜ Fázis 6: keményítés – cache, rate limit, adatminőség oldal, MDX módszertan
 
 ## Gyorsindítás
 

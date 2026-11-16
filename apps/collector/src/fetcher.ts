@@ -39,9 +39,13 @@ function rawKey(feed: RtFeedType, feedTs: number): string {
 
 /**
  * Egy RT feed letöltése és nyers tárolása.
- * Visszaadja a napló-bejegyzést; kivételt sosem dob.
+ * Visszaadja a napló-bejegyzést és a payloadot (csak NEW esetben –
+ * a parse-lánc ugyanabban az invocationben dekódolja); kivételt sosem dob.
  */
-export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<FetchLogEntry> {
+export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
+  entry: FetchLogEntry;
+  payload?: Uint8Array;
+}> {
   const entry = (result: FetchResult, patch: Partial<FetchLogEntry> = {}): FetchLogEntry => ({
     feed_type: feed,
     status_code: null,
@@ -83,29 +87,29 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<FetchLogE
     }
 
     if (error !== null || payload === null || payload.length === 0) {
-      return entry('ERROR', {
+      return { entry: entry('ERROR', {
         status_code: status,
         error: error ?? 'Üres payload',
-      });
+      }) };
     }
 
     const feedTs = extractFeedTimestamp(payload);
     if (feedTs === null) {
-      return entry('ERROR', {
+      return { entry: entry('ERROR', {
         status_code: status,
         payload_bytes: payload.length,
         error: 'A feed_timestamp nem dekódolható',
-      });
+      }) };
     }
 
     // Fetch-szintű dedup: ismert feed_timestamp újbóli letöltése
     const alreadySeen = await env.SEEN.get(seenKey(feed, feedTs));
     if (alreadySeen !== null) {
-      return entry('DUPLICATE', {
+      return { entry: entry('DUPLICATE', {
         status_code: status,
         feed_timestamp: feedTs,
         payload_bytes: payload.length,
-      });
+      }) };
     }
 
     // Nyers réteg KV-be (3 óra) + dedup-kulcs (48 óra), egymás után –
@@ -115,15 +119,15 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<FetchLogE
     });
     await env.SEEN.put(seenKey(feed, feedTs), '1', { expirationTtl: SEEN_TTL_SEC });
 
-    return entry('NEW', {
+    return { entry: entry('NEW', {
       status_code: status,
       feed_timestamp: feedTs,
       payload_bytes: payload.length,
-    });
+    }), payload };
   } catch (e) {
     // Végső menedék: a fetch sosem dob kivételt az ütemező felé.
-    return entry('ERROR', {
+    return { entry: entry('ERROR', {
       error: `Váratlan fetch hiba: ${e instanceof Error ? e.name : 'ismeretlen'}`,
-    });
+    }) };
   }
 }
