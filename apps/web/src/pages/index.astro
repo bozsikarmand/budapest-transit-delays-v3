@@ -54,9 +54,16 @@ import Base from '../layouts/Base.astro';
       ).join('');
 
       const ri = document.getElementById('riasztasok')!;
-      ri.innerHTML = d.riasztasok.length > 0
-        ? '<ul>' + d.riasztasok.map((a) => `<li>${a.h} <span class="halk">(${(a.r ?? []).map(nev).join(', ')})</span></li>`).join('') + '</ul>'
-        : '<span class="halk">nincs aktív riasztás</span>';
+      try {
+        const ra = await fetch('/api/alerts');
+        const alertak: Array<{ seen_at: string; header: string; routes: string[] }> = ra.ok ? await ra.json() : [];
+        ri.innerHTML = alertak.length > 0
+          ? '<ul>' + alertak.slice(0, 10).map((a) =>
+              `<li>${a.header} <span class="halk">(${(a.routes ?? []).map(nev).join(', ') || 'n.a.'} · ${a.seen_at.slice(5, 16).replace('T', ' ')})</span></li>`).join('') + '</ul>'
+          : '<span class="halk">nincs aktív riasztás az elmúlt 24 órában</span>';
+      } catch {
+        ri.innerHTML = '<span class="halk">a riasztás-napló nem érhető el</span>';
+      }
 
       const labels = d.trend.map((t) => t.ora.slice(5));
       const adat = d.trend.map((t) => t.med);

@@ -9,22 +9,8 @@
 
 import type { Env } from './env';
 import { minuteKeyOf, dayOf, runScheduled } from './multiplexer';
-
-/** stops.json META KV-ből (R2 helyett – a v3-ban semmi sem igényel kártyát). */
-async function loadStops(env: Env): Promise<Record<string, { name: string; lat: number; lon: number }> | null> {
-  const cached = await env.META.get('static:stops');
-  if (cached) {
-    try {
-      return JSON.parse(cached);
-    } catch {
-      // sérült cache – újratöltjük
-    }
-  }
-  const raw = await env.META.get('stops.json');
-  if (!raw) return null;
-  await env.META.put('static:stops', raw, { expirationTtl: 24 * 3600 });
-  return JSON.parse(raw);
-}
+import { apiAi, apiAlertsBody } from './ai';
+import { loadStops, loadRoutes } from './staticData';
 
 /**
  * Válasz-cache 60 mp-re META KV-ben.
@@ -68,6 +54,9 @@ export default {
     if (path === '/api/overview') {
       return cached(env, 'overview', 60, () => apiOverviewBody(env));
     }
+    if (path === '/api/alerts') {
+      return cached(env, 'alerts', 120, () => apiAlertsBody(env));
+    }
     if (path === '/api/map') {
       return cached(env, 'map', 30, () => apiMapBody(env));
     }
@@ -83,6 +72,9 @@ export default {
         return Response.json({ error: 'Érvénytelen route_id' }, { status: 400 });
       }
       return cached(env, `line:${route}`, 300, () => apiLineBody(env, route));
+    }
+    if (path === '/api/ai' && request.method === 'POST') {
+      return apiAi(request, env);
     }
 
     // Minden nem-API kérés a static assets (Astro build) felé megy.
@@ -103,25 +95,6 @@ async function apiStatus(env: Env): Promise<Response> {
     minute: minuteKeyOf(new Date()),
     heartbeats: heartbeats.results ?? [],
   });
-}
-
-/** routes.json META KV-ből (a vonalválasztóhoz). */
-async function loadRoutes(env: Env): Promise<Record<string, { short: string; long: string; type: number; color: string }> | null> {
-  const cached = await env.META.get('static:routes');
-  if (cached) {
-    try {
-      const parsed = JSON.parse(cached);
-      return parsed.routes ?? parsed; // a fájl {"order":[...],"routes":{...}} csomagolású lehet
-    } catch {
-      // sérült cache – újratöltjük
-    }
-  }
-  const raw = await env.META.get('routes.json');
-  if (!raw) return null;
-  const parsed = JSON.parse(raw);
-  const flat = parsed.routes ?? parsed;
-  await env.META.put('static:routes', JSON.stringify(flat), { expirationTtl: 24 * 3600 });
-  return flat;
 }
 
 async function apiRoutesBody(env: Env): Promise<unknown> {
@@ -256,7 +229,7 @@ async function apiMapBody(env: Env): Promise<unknown> {
 }
 
 async function apiQualityBody(env: Env): Promise<unknown> {
-  const [hb24, fetches, resolveKeys] = await Promise.all([
+  const [hb24, fetches, resolveKeys, probes] = await Promise.all([
     env.DB.prepare(
       `SELECT count(*) AS n, sum(ok) AS ok, min(minute_key) AS elso, max(minute_key) AS utolso
        FROM (SELECT minute_key, ok FROM heartbeat ORDER BY id DESC LIMIT 1440)`,
@@ -266,6 +239,11 @@ async function apiQualityBody(env: Env): Promise<unknown> {
          SELECT result FROM fetch_log ORDER BY id DESC LIMIT 4320) GROUP BY result`,
     ).all(),
     env.META.list({ prefix: 'resolve:' }),
+    env.DB.prepare(
+      `SELECT service, ok, latency_ms, error, created_at FROM api_status
+       WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-24 hours')
+       ORDER BY id DESC LIMIT 64`,
+    ).all(),
   ]);
 
   const resolveStats: Array<{ ora: string; total: number; resolved: number; arany: number }> = [];
@@ -284,5 +262,6 @@ async function apiQualityBody(env: Env): Promise<unknown> {
     uzemido_24h: hb24,
     fetch_24h: fetches.results ?? [],
     feloldas: resolveStats,
+    probe: probes.results ?? [],
   };
 }

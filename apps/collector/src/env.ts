@@ -20,6 +20,8 @@ export interface Env {
   ASSETS: Fetcher;
   /** BKK OpenData API kulcs (titok – SOSEM naplózható!). */
   BKK_API_KEY: string;
+  /** Groq API kulcs az AI-assziszten shez (titok; nélküle az /api/ai 503). */
+  GROQ_API_KEY?: string;
   /** Kulcs paraméter neve (BKK: 'key'). */
   API_KEY_PARAM?: string;
 }

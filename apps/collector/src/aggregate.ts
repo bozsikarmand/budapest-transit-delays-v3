@@ -103,6 +103,11 @@ export class MinuteAccumulator {
     return this.alerts.length;
   }
 
+  /** A parse-olt riasztások nyers listája (naplózáshoz). */
+  get alertRecords(): AlertRecord[] {
+    return this.alerts;
+  }
+
   /** Vonalszám (a line_hour sor-szám becsléséhez). */
   get lineCount(): number {
     return this.lines.size;

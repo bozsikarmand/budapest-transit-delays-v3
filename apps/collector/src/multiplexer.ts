@@ -14,7 +14,7 @@
  */
 
 import { MinuteAccumulator } from './aggregate';
-import { RT_FEEDS, type RtFeedType } from './feeds';
+import { FEED_URLS, RT_FEEDS, type RtFeedType } from './feeds';
 import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
 import { decodeFeed } from './gtfsrt';
@@ -47,6 +47,22 @@ export function minuteKeyOf(date: Date): string {
 export function dayOf(date: Date): string {
   const p = (n: number): string => String(n).padStart(2, '0');
   return `${date.getUTCFullYear()}-${p(date.getUTCMonth() + 1)}-${p(date.getUTCDate())}`;
+}
+
+/** Egyszerű string-hash (djb2) – a riasztás-deduphoz. */
+function djb2(s: string): number {
+  let h = 5381;
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h;
+}
+
+async function getConfig(env: Env, key: string, fallback: string): Promise<string> {
+  try {
+    const row = await env.DB.prepare(`SELECT value FROM config WHERE key = ?`).bind(key).first<{ value: string }>();
+    return row?.value ?? fallback;
+  } catch {
+    return fallback;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -157,7 +173,24 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
   // 5) Pend mentés (guard-ütés esetén)
   if (pend) await savePending(env, minuteKey, pend);
 
-  // 6) Denormalizált napi üzemidő-számláló (az /api/overview KV-ből olvassa –
+  // 6) Riasztások naplózása (dedup nap + hash szerint – csak az újak íródnak)
+  if (acc.alertCount > 0) {
+    try {
+      let uj = 0;
+      for (const a of acc.alertRecords) {
+        const hash = String(djb2(`${a.header}|${a.routes.join(',')}`));
+        const eredmeny = await env.DB.prepare(
+          `INSERT OR IGNORE INTO alert_log (day, routes, header, hash) VALUES (?, ?, ?, ?)`,
+        ).bind(day, JSON.stringify(a.routes.slice(0, 20)), a.header.slice(0, 200), hash).run();
+        if (eredmeny.meta.changes > 0) uj++;
+      }
+      if (uj > 0) console.log(`[kfg] ${minuteKey} – ${uj} új riasztás naplózva`);
+    } catch (e) {
+      console.error(`[kfg] alert_log írás hiba (${minuteKey}):`, e);
+    }
+  }
+
+  // 7) Denormalizált napi üzemidő-számláló (az /api/overview KV-ből olvassa –
   //    így a 1440 soros heartbeat-összegzés nem kell minden API-híváskor)
   try {
     const key = `uptime:${day}`;
@@ -288,6 +321,7 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
   }
 
   // Megálló-toplista: az óra 60 perces kulcsának olvasztása
+  // Megálló-toplista: az óra 60 perces kulcsának olvasztása
   const stopPrefix = `stopacc:${day} ${String(hour).padStart(2, '0')}:`;
   const stopKeys = await env.META.list({ prefix: stopPrefix });
   const stopsByRoute = new Map<string, Map<string, { sum: number; n: number }>>();
@@ -314,10 +348,11 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     }
   }
 
-  // Batch írás: vonalanként 1 upsert (≤ ~350 sor/óra)
+  // Batch írás: vonalanként 1 upsert (≤ ~350 sor/óra).
+  // EZ A LEGFONTOSABB LÉPÉS – előre kerül: ha a CPU-guard miatt később
+  // elszáll az invocation, az órai sorok már bent vannak.
   const stmts: D1PreparedStatement[] = [];
   for (const [route, a] of byRoute) {
-    a.meds.sort((x, y) => x - y);
     const stops = stopsByRoute.get(route);
     const stopsJson = stops
       ? JSON.stringify(
@@ -351,7 +386,8 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
   try {
     const haloMeds: number[] = [];
     for (const a of byRoute.values()) {
-      for (const m of a.meds) haloMeds.push(m);
+      a.meds.sort((x, y) => x - y);
+      haloMeds.push(a.meds[Math.floor(a.meds.length / 2)] ?? 0);
     }
     haloMeds.sort((x, y) => x - y);
     const haloMed = haloMeds.length > 0 ? haloMeds[Math.floor(haloMeds.length / 2)] : null;
@@ -376,7 +412,75 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Napi levezetés + retenció
+// API-egészség probe (15 perc) – a v2 kfg_api_status portja
+// ---------------------------------------------------------------------------
+
+async function taskProbe(ctx: TaskContext): Promise<void> {
+  const { env } = ctx;
+  const checks: Array<{ service: string; run: () => Promise<string | null> }> = [
+    {
+      service: 'BKK',
+      run: async () => {
+        const r = await fetch(`${FEED_URLS.TRIP_UPDATES}?key=${encodeURIComponent(env.BKK_API_KEY)}`, {
+          method: 'HEAD',
+          signal: AbortSignal.timeout(10_000),
+        });
+        return r.status < 500 ? null : `HTTP ${r.status}`;
+      },
+    },
+    {
+      service: 'GROQ',
+      run: async () => {
+        if (!env.GROQ_API_KEY) return 'nincs kulcs';
+        const r = await fetch('https://api.groq.com/openai/v1/models', {
+          headers: { Authorization: `Bearer ${env.GROQ_API_KEY}` },
+          signal: AbortSignal.timeout(10_000),
+        });
+        return r.status === 200 ? null : `HTTP ${r.status}`;
+      },
+    },
+    {
+      service: 'NTFY',
+      run: async () => {
+        const base = (await getConfig(env, 'NTFY_BASE_URL', 'https://ntfy.sh')).replace(/\/$/, '');
+        const r = await fetch(base, { signal: AbortSignal.timeout(10_000) });
+        return r.status < 500 ? null : `HTTP ${r.status}`;
+      },
+    },
+    {
+      service: 'OPENMETEO',
+      run: async () => {
+        const r = await fetch(
+          'https://api.open-meteo.com/v1/forecast?latitude=47.4979&longitude=19.0402&current=temperature_2m',
+          { signal: AbortSignal.timeout(10_000) },
+        );
+        return r.status === 200 ? null : `HTTP ${r.status}`;
+      },
+    },
+  ];
+
+  const stmts: D1PreparedStatement[] = [];
+  for (const c of checks) {
+    const t0 = Date.now();
+    let ok = 0;
+    let error: string | null = null;
+    try {
+      error = await c.run();
+      ok = error === null ? 1 : 0;
+    } catch (e) {
+      error = e instanceof Error ? e.name : 'hiba';
+    }
+    stmts.push(
+      env.DB.prepare(
+        `INSERT INTO api_status (service, ok, latency_ms, error) VALUES (?, ?, ?, ?)`,
+      ).bind(c.service, ok, Math.round(Date.now() - t0), error),
+    );
+  }
+  await env.DB.batch(stmts);
+}
+
+// ---------------------------------------------------------------------------
+// Napi levezetés + digest + retenció
 // ---------------------------------------------------------------------------
 
 async function taskDigest(ctx: TaskContext): Promise<void> {
@@ -453,25 +557,95 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
     console.log(`[kfg] digest: ${day} – ${byRoute.size} vonal a line_day-be`);
   }
 
-  // 2) Retenciós takarítás (a perc-szintű anyag 3 nap, az órai 30 nap)
+  // 2) Napi digest: top késett vonalak + riasztások + üzemidő → daily_digest + ntfy
+  try {
+    const top = await env.DB.prepare(
+      `SELECT route_id, med, n, late FROM line_day WHERE day = ? AND n >= 5
+       ORDER BY med DESC LIMIT 5`,
+    ).bind(day).all<{ route_id: string; med: number; n: number; late: number }>();
+
+    const riasztasok = await env.DB.prepare(
+      `SELECT count(*) AS n FROM alert_log WHERE day = ?`,
+    ).bind(day).first<{ n: number }>();
+
+    const uptimeRaw = await env.META.get(`uptime:${day}`);
+    let uptime: number | null = null;
+    if (uptimeRaw) {
+      try {
+        const u = JSON.parse(uptimeRaw) as { n: number; ok: number };
+        uptime = u.n > 0 ? Math.round((u.ok / u.n) * 100) : null;
+      } catch { /* üres */ }
+    }
+
+    const payload = {
+      nap: day,
+      halozati_top: top.results ?? [],
+      riasztasok: riasztasok?.n ?? 0,
+      uzemido: uptime,
+    };
+
+    let sent = 0;
+    let sendError: string | null = null;
+    try {
+      const base = (await getConfig(env, 'NTFY_BASE_URL', 'https://ntfy.sh')).replace(/\/$/, '');
+      const topic = await getConfig(env, 'NTFY_TOPIC', 'kesesfigyelo');
+      const sorok = (top.results ?? []).map((t) => `  ${t.route_id}: ${Math.round(t.med / 60)} perc (n=${t.n})`);
+      const body = [
+        `Hálózat top késés (medián):`,
+        ...(sorok.length > 0 ? sorok : ['  (nincs elég adat)']),
+        `Riasztások: ${payload.riasztasok} db · Üzemidő: ${uptime ?? '?'}%`,
+      ].join('\n');
+      const r = await fetch(`${base}/${encodeURIComponent(topic)}`, {
+        method: 'POST',
+        headers: { Title: `🚍 Késésfigyelő – ${day}`, Priority: 'default' },
+        body,
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (r.status >= 200 && r.status < 300) sent = 1;
+      else sendError = `HTTP ${r.status}`;
+    } catch (e) {
+      sendError = e instanceof Error ? e.name : 'hiba';
+    }
+
+    await env.DB.prepare(
+      `INSERT INTO daily_digest (day, payload, sent, error) VALUES (?, ?, ?, ?)
+       ON CONFLICT(day) DO UPDATE SET payload = excluded.payload, sent = excluded.sent,
+         error = excluded.error, created_at = excluded.created_at`,
+    ).bind(day, JSON.stringify(payload), sent, sendError).run();
+    console.log(`[kfg] digest: ${day} – ntfy ${sent === 1 ? 'elküldve' : `sikertelen (${sendError ?? 'ismeretlen'})`}`);
+  } catch (e) {
+    console.error('[kfg] digest összeállítási hiba:', e);
+  }
+
+  // 3) Retenciós takarítás (perc 3 nap, órai 30 nap, naplók 7–30–90 nap)
   await env.DB.batch([
     env.DB.prepare(`DELETE FROM minute_compact WHERE minute_key < strftime('%Y-%m-%d %H:%M', 'now', '-3 days')`),
     env.DB.prepare(`DELETE FROM line_hour WHERE day < strftime('%Y-%m-%d', 'now', '-30 days')`),
     env.DB.prepare(`DELETE FROM fetch_log WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`),
     env.DB.prepare(`DELETE FROM heartbeat WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')`),
+    env.DB.prepare(`DELETE FROM alert_log WHERE day < strftime('%Y-%m-%d', 'now', '-7 days')`),
+    env.DB.prepare(`DELETE FROM api_status WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-7 days')`),
   ]);
   console.log(`[kfg] digest: retenciós takarítás kész (${day})`);
-
-  // [fázis 5] napi összefoglaló + ntfy push
 }
 
 // ---------------------------------------------------------------------------
 // Feladat-regiszter – minden ütemezés 1 cron triggerből
 // ---------------------------------------------------------------------------
 
+/**
+ * A feladat-regiszter. Free tieren account-onként max 5 cron trigger áll
+ * rendelkezésre, ezért EGY perc-tick fut és belül dönti el, mi esedékes.
+ *
+ *   collect  (perc)      – fetch 3 feed + parse + perc-doboz D1-be
+ *   rollups  (óra :05)   – az előző óra line_hour/network_hour levezetése
+ *   probe    (15p :07)   – API-egészség: BKK/Groq/ntfy/open-meteo → api_status
+ *   digest   (nap 00:30) – line_day + napi összefoglaló + ntfy push + takarítás
+ */
 const TASKS: readonly Task[] = [
   { name: 'collect', everyMin: 1, offset: 0, run: taskCollect },
   { name: 'rollups', everyMin: 60, offset: 5, run: taskRollups },
+  { name: 'probe', everyMin: 15, offset: 7, run: taskProbe },
   { name: 'digest', everyMin: 1440, offset: 30, run: taskDigest },
 ];
 

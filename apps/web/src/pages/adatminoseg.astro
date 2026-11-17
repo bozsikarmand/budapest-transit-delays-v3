@@ -15,6 +15,14 @@ import Base from '../layouts/Base.astro';
   <h2>Feed-állapot (utolsó 24 óra)</h2>
   <div class="kartya" id="q-fetch"><span class="halk">betöltés…</span></div>
 
+  <h2>API-egészség (utolsó 24 óra)</h2>
+  <div class="kartya">
+    <table>
+      <tr><th>idő</th><th>szolgáltatás</th><th>állapot</th><th>válaszidő</th></tr>
+      <tbody id="q-probe"><tr><td colspan="4" class="halk">betöltés…</td></tr></tbody>
+    </table>
+  </div>
+
   <h2>Statikus feloldás óránként</h2>
   <div class="kartya">
     <table>
@@ -28,6 +36,7 @@ import Base from '../layouts/Base.astro';
       uzemido_24h: { n: number; ok: number; elso: string; utolso: string } | null;
       fetch_24h: Array<{ result: string; n: number }>;
       feloldas: Array<{ ora: string; total: number; resolved: number; arany: number }>;
+      probe: Array<{ service: string; ok: number; latency_ms: number; error: string | null; created_at: string }>;
     }
 
     async function frissit() {
@@ -40,6 +49,10 @@ import Base from '../layouts/Base.astro';
       document.getElementById('q-utolso')!.textContent = u?.utolso ?? '–';
       document.getElementById('q-fetch')!.innerHTML = (d.fetch_24h ?? [])
         .map((f) => `<div>${f.result}: <b>${f.n}</b> lekérdezés</div>`).join('') || '<span class="halk">nincs adat</span>';
+      document.getElementById('q-probe')!.innerHTML = (d.probe ?? []).slice(0, 16).map((p) =>
+        `<tr><td class="halk">${p.created_at.slice(5, 16).replace('T', ' ')}</td><td>${p.service}</td>` +
+        `<td class="${p.ok ? 'jo' : 'rossz'}">${p.ok ? 'ok' : (p.error ?? 'hiba')}</td><td class="halk">${p.latency_ms} ms</td></tr>`
+      ).join('') || '<tr><td colspan="4" class="halk">még nincs probe-méréés</td></tr>';
       document.getElementById('q-resolve')!.innerHTML = (d.feloldas ?? []).slice().reverse().map((f) =>
         `<tr><td>${f.ora}</td><td>${f.total}</td><td>${f.resolved}</td>` +
         `<td class="${f.arany >= 90 ? 'jo' : f.arany >= 50 ? 'kozepes' : 'rossz'}">${f.arany}%</td></tr>`
