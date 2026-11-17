@@ -26,6 +26,23 @@ async function loadStops(env: Env): Promise<Record<string, { name: string; lat: 
   return JSON.parse(raw);
 }
 
+/**
+ * Válasz-cache 60 mp-re META KV-ben.
+ *
+ * A nyilvános UI 30–60 mp-enként pollolja az API-kat; cache nélkül egyetlen
+ * folyamatosan nyitott lap is átlépné a D1 5M sor/nap olvasási capjét.
+ * A cache-gyakoriság független a nézettségtől: max 1440 D1-lekérdezés/nap/API.
+ */
+async function cached(env: Env, key: string, ttlSec: number, produce: () => Promise<unknown>): Promise<Response> {
+  const hit = await env.META.get(`apicache:${key}`);
+  if (hit) {
+    return new Response(hit, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'hit' } });
+  }
+  const body = JSON.stringify(await produce());
+  await env.META.put(`apicache:${key}`, body, { expirationTtl: ttlSec });
+  return new Response(body, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'miss' } });
+}
+
 export default {
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
     console.log(`[kfg] tick ${minuteKeyOf(new Date())}`);
@@ -49,19 +66,23 @@ export default {
       return apiStatus(env);
     }
     if (path === '/api/overview') {
-      return apiOverview(env);
+      return cached(env, 'overview', 60, () => apiOverviewBody(env));
     }
     if (path === '/api/map') {
-      return apiMap(env);
+      return cached(env, 'map', 30, () => apiMapBody(env));
     }
     if (path === '/api/routes') {
-      return apiRoutes(env);
+      return cached(env, 'routes', 3600, () => apiRoutesBody(env));
     }
     if (path === '/api/quality') {
-      return apiQuality(env);
+      return cached(env, 'quality', 60, () => apiQualityBody(env));
     }
     if (path.startsWith('/api/line/')) {
-      return apiLine(env, decodeURIComponent(path.slice('/api/line/'.length)));
+      const route = decodeURIComponent(path.slice('/api/line/'.length));
+      if (!/^[A-Za-z0-9_-]{1,20}$/.test(route)) {
+        return Response.json({ error: 'Érvénytelen route_id' }, { status: 400 });
+      }
+      return cached(env, `line:${route}`, 300, () => apiLineBody(env, route));
     }
 
     // Minden nem-API kérés a static assets (Astro build) felé megy.
@@ -103,51 +124,47 @@ async function loadRoutes(env: Env): Promise<Record<string, { short: string; lon
   return flat;
 }
 
-async function apiRoutes(env: Env): Promise<Response> {
+async function apiRoutesBody(env: Env): Promise<unknown> {
   const routes = await loadRoutes(env);
-  if (!routes) return Response.json({ error: 'routes.json nem érhető el' }, { status: 503 });
-  return Response.json(routes);
+  if (!routes) throw new Error('routes.json nem érhető el');
+  return routes;
 }
 
-async function apiOverview(env: Env): Promise<Response> {
+async function apiOverviewBody(env: Env): Promise<unknown> {
   const now = new Date();
   const today = dayOf(now);
+  const tegnapDt = new Date(now.getTime() - 24 * 3600 * 1000);
+  const tegnap = dayOf(tegnapDt);
 
-  // Legutolsó perc-doboz + az elmúlt 24 óra órai sorozat
-  const [minute, hours, hb] = await Promise.all([
+  // Legutolsó perc-doboz + az elmúlt 24 óra hálózati trendje (network_hour: 24 sor)
+  // + denormalizált üzemidő
+  const [minute, hours, uptimeRaw] = await Promise.all([
     env.DB.prepare(
       `SELECT minute_key, tu, vp, lines_json FROM minute_compact ORDER BY minute_key DESC LIMIT 1`,
     ).first<{ minute_key: string; tu: number; vp: number; lines_json: string }>(),
     env.DB.prepare(
-      `SELECT day, hour, route_id, n, med, late, veh FROM line_hour
-       WHERE day = ? OR (day = ? AND hour <= ?) ORDER BY day, hour`,
-    ).bind(today, today, now.getUTCHours()).all(),
-    env.DB.prepare(
-      `SELECT count(*) AS n, sum(ok) AS ok FROM (
-         SELECT ok FROM heartbeat ORDER BY id DESC LIMIT 1440)`,
-    ).first<{ n: number; ok: number }>(),
+      `SELECT day, hour, med, late, n, veh FROM network_hour
+       WHERE (day = ? AND hour <= ?) OR (day = ? AND hour > ?) ORDER BY day, hour`,
+    ).bind(today, now.getUTCHours(), tegnap, tegnapDt.getUTCHours()).all(),
+    env.META.get(`uptime:${today}`),
   ]);
 
-  // 24h trend: óránkénti hálózati medián (a vonalmediánok mediánja)
-  const trend = new Map<string, { meds: number[]; late: number; n: number; veh: number }>();
-  for (const row of (hours.results ?? []) as Array<{ day: string; hour: number; route_id: string; n: number; med: number; late: number; veh: number }>) {
-    const key = `${row.day} ${String(row.hour).padStart(2, '0')}`;
-    let t = trend.get(key);
-    if (!t) {
-      t = { meds: [], late: 0, n: 0, veh: 0 };
-      trend.set(key, t);
+  let uptime: number | null = null;
+  if (uptimeRaw) {
+    try {
+      const u = JSON.parse(uptimeRaw) as { n: number; ok: number };
+      uptime = u.n > 0 ? Math.round((u.ok / u.n) * 100) : null;
+    } catch {
+      uptime = null;
     }
-    if (row.n > 0) t.meds.push(row.med);
-    t.late += row.late;
-    t.n += row.n;
-    t.veh += row.veh;
   }
-  const trendArr = [...trend.entries()].map(([k, v]) => ({
-    ora: k,
-    med: v.meds.length > 0 ? Math.round(v.meds.sort((a, b) => a - b)[Math.floor(v.meds.length / 2)]) : null,
-    late: v.late,
-    n: v.n,
-    veh: v.veh,
+
+  const trendArr = ((hours.results ?? []) as Array<{ day: string; hour: number; med: number | null; late: number; n: number; veh: number }>).map((r) => ({
+    ora: `${r.day} ${String(r.hour).padStart(2, '0')}`,
+    med: r.med,
+    late: r.late,
+    n: r.n,
+    veh: r.veh,
   }));
 
   // KPI-k a legutóbbi percből
@@ -177,20 +194,17 @@ async function apiOverview(env: Env): Promise<Response> {
     riasztasok: alerts.length,
   };
 
-  return Response.json({
+  return {
     perc: minute?.minute_key ?? null,
-    uptime: hb?.n ? Math.round(((hb.ok ?? 0) / hb.n) * 100) : null,
+    uptime,
     kpis,
     trend: trendArr.slice(-24),
     top_kesettek: lineArr.slice(0, 15),
     riasztasok: alerts,
-  });
+  };
 }
 
-async function apiLine(env: Env, route: string): Promise<Response> {
-  if (!/^[A-Za-z0-9_-]{1,20}$/.test(route)) {
-    return Response.json({ error: 'Érvénytelen route_id' }, { status: 400 });
-  }
+async function apiLineBody(env: Env, route: string): Promise<unknown> {
   const [hours, days, stops] = await Promise.all([
     env.DB.prepare(
       `SELECT day, hour, n, avg, med, p90, max, late, veh, res_n, stops_json
@@ -219,10 +233,10 @@ async function apiLine(env: Env, route: string): Promise<Response> {
     return { ...rest, stops: stopList };
   });
 
-  return Response.json({ route, hours: hoursArr, days: days.results ?? [] });
+  return { route, hours: hoursArr, days: days.results ?? [] };
 }
 
-async function apiMap(env: Env): Promise<Response> {
+async function apiMapBody(env: Env): Promise<unknown> {
   const [latest, stops] = await Promise.all([
     env.META.get('latest:vp'),
     loadStops(env),
@@ -238,10 +252,10 @@ async function apiMap(env: Env): Promise<Response> {
       // sérült – üres
     }
   }
-  return Response.json({ perc, vehicles, stops });
+  return { perc, vehicles, stops };
 }
 
-async function apiQuality(env: Env): Promise<Response> {
+async function apiQualityBody(env: Env): Promise<unknown> {
   const [hb24, fetches, resolveKeys] = await Promise.all([
     env.DB.prepare(
       `SELECT count(*) AS n, sum(ok) AS ok, min(minute_key) AS elso, max(minute_key) AS utolso
@@ -266,9 +280,9 @@ async function apiQuality(env: Env): Promise<Response> {
     }
   }
 
-  return Response.json({
+  return {
     uzemido_24h: hb24,
     fetch_24h: fetches.results ?? [],
     feloldas: resolveStats,
-  });
+  };
 }

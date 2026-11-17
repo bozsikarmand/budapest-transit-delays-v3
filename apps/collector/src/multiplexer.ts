@@ -156,6 +156,19 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
 
   // 5) Pend mentés (guard-ütés esetén)
   if (pend) await savePending(env, minuteKey, pend);
+
+  // 6) Denormalizált napi üzemidő-számláló (az /api/overview KV-ből olvassa –
+  //    így a 1440 soros heartbeat-összegzés nem kell minden API-híváskor)
+  try {
+    const key = `uptime:${day}`;
+    const raw = (await env.META.get(key)) ?? '{"n":0,"ok":0}';
+    const u = JSON.parse(raw) as { n: number; ok: number };
+    u.n += 1;
+    if (logs.every((r) => r.result !== 'ERROR')) u.ok += 1;
+    await env.META.put(key, JSON.stringify(u), { expirationTtl: 40 * 24 * 3600 });
+  } catch {
+    // a számláló hibája nem viheti el a gyűjtést
+  }
 }
 
 // A decode wrapper: a parseChain.callbacksFor + guard konfig egy helyen
@@ -333,6 +346,27 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     );
   }
   await env.DB.batch(stmts);
+
+  // Hálózati trend-doboz: 1 sor/óra (a frontend így 24 sort olvas 5,6 ezer helyett)
+  try {
+    const haloMeds: number[] = [];
+    for (const a of byRoute.values()) {
+      for (const m of a.meds) haloMeds.push(m);
+    }
+    haloMeds.sort((x, y) => x - y);
+    const haloMed = haloMeds.length > 0 ? haloMeds[Math.floor(haloMeds.length / 2)] : null;
+    const haloLate = [...byRoute.values()].reduce((s, a) => s + a.late, 0);
+    const haloN = [...byRoute.values()].reduce((s, a) => s + a.n, 0);
+    const haloVeh = [...byRoute.values()].reduce((s, a) => s + a.veh, 0);
+    await env.DB.prepare(
+      `INSERT INTO network_hour (day, hour, med, late, n, veh) VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(day, hour) DO UPDATE SET
+         med = excluded.med, late = excluded.late, n = excluded.n, veh = excluded.veh,
+         updated_at = excluded.updated_at`,
+    ).bind(day, hour, haloMed, haloLate, haloN, haloVeh).run();
+  } catch (e) {
+    console.error(`[kfg] network_hour írás hiba (${day} ${hour}ó):`, e);
+  }
 
   // A feldolgozott perces stop-kulcsok törlése
   for (const key of stopKeys.keys) {
