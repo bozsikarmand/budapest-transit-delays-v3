@@ -231,7 +231,7 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     }
   }
 
-  // Statikus feloldás: a pending járatok késése a napi artifactből (R2).
+  // Statikus feloldás: a pending járatok késése a napi artifactből (META KV).
   // Ha ez kihagy (artifact hiány / hiba), az óra az extension-lefedettséggel
   // marad – a resolve:* META-kulcsokból az adatminőség oldal mutatja.
   try {
@@ -242,13 +242,13 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
       byDate.set(p.d, arr);
     }
     for (const [svcDate, list] of byDate) {
-      const obj = await env.STATIC.get(`stop_times_${svcDate}.bin`);
-      if (!obj) {
-        console.warn(`[kfg] resolver: nincs artifact a ${svcDate}-hez`);
+      const artifact = await env.META.get(`stop_times_${svcDate}.bin`, 'arrayBuffer');
+      if (!artifact) {
+        console.warn(`[kfg] resolver: nincs artifact a ${svcDate}-hez (META KV)`);
         continue;
       }
       const t0 = Date.now();
-      const lookup = StaticLookup.parse(await obj.arrayBuffer());
+      const lookup = StaticLookup.parse(artifact);
       const { delays, failed } = resolveHour(lookup, list, budapestMidnightUtc);
       for (const d of delays) {
         let a = byRoute.get(d.route);

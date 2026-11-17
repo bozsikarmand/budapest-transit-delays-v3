@@ -10,12 +10,14 @@ export interface Env {
   RT_RAW: KVNamespace;
   /** Már látott (feed, feed_timestamp) párok, 48 óra TTL – fetch-szintű dedup. */
   SEEN: KVNamespace;
-  /** Parse-kurzor, rate-limitek, egyéb munkaállapot (fázis 2-től). */
+  /** Parse-kurzor, rate-limitek, egyéb munkaállapot + a statikus GTFS
+   *  artifactek (stop_times_YYYYMMDD.bin, stops/routes.json, 7 napos TTL).
+   *  R2 helyett: a v3-ban semmi nem igényel fizetési módot. */
   META: KVNamespace;
   /** D1: fetch_log, heartbeat, config, minute_compact, line_hour, line_day. */
   DB: D1Database;
-  /** R2: statikus GTFS artifactek (stop_times_YYYYMMDD.bin, stops/routes.json). */
-  STATIC: R2Bucket;
+  /** Workers Static Assets: az Astro build kimenete (apps/web/dist). */
+  ASSETS: Fetcher;
   /** BKK OpenData API kulcs (titok – SOSEM naplózható!). */
   BKK_API_KEY: string;
   /** Kulcs paraméter neve (BKK: 'key'). */

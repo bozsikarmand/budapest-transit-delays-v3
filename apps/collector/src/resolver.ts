@@ -1,6 +1,6 @@
 /**
  * Statikus feloldó: a pending_json-ban gyűlt járatok késése a napi
- * stop_times artifactből (R2, build-static.py termi).
+ * stop_times artifactből (META KV, build-static.py termi).
  *
  * Képlet (a v2 kfg_vw_dep_delay_obs portja):
  *   késés_mp = becsült indulás (RT feed) − (szolgáltatási nap éjféle BP idő

@@ -2,13 +2,29 @@
  * KFG_COLLECTOR belépési pont.
  *
  *  - scheduled(): a multiplexer perc-tickje (cron trigger).
- *  - fetch():  /            – minimális élő státusz-oldal (HTML)
- *             /api/status  – ugyanaz JSON-ben
- *             /healthz     – egészségügyi ping
+ *  - fetch():    /api/*      – JSON adatvégpontok a frontendhez
+ *                /healthz    – egészségügyi ping
+ *                minden más  – a static assets (Astro build, ASSETS binding)
  */
 
 import type { Env } from './env';
-import { minuteKeyOf, runScheduled } from './multiplexer';
+import { minuteKeyOf, dayOf, runScheduled } from './multiplexer';
+
+/** stops.json META KV-ből (R2 helyett – a v3-ban semmi sem igényel kártyát). */
+async function loadStops(env: Env): Promise<Record<string, { name: string; lat: number; lon: number }> | null> {
+  const cached = await env.META.get('static:stops');
+  if (cached) {
+    try {
+      return JSON.parse(cached);
+    } catch {
+      // sérült cache – újratöltjük
+    }
+  }
+  const raw = await env.META.get('stops.json');
+  if (!raw) return null;
+  await env.META.put('static:stops', raw, { expirationTtl: 24 * 3600 });
+  return JSON.parse(raw);
+}
 
 export default {
   async scheduled(_event: ScheduledEvent, env: Env, _ctx: ExecutionContext): Promise<void> {
@@ -23,122 +39,233 @@ export default {
 
   async fetch(request: Request, env: Env, _ctx: ExecutionContext): Promise<Response> {
     const url = new URL(request.url);
+    const path = url.pathname;
 
-    if (url.pathname === '/healthz') {
+    if (path === '/healthz') {
       return Response.json({ ok: true, service: 'kesesfigyelo-collector', time: new Date().toISOString() });
     }
 
-    if (url.pathname !== '/' && url.pathname !== '/api/status') {
-      return Response.json({ error: 'Nem található' }, { status: 404 });
+    if (path === '/api/status') {
+      return apiStatus(env);
+    }
+    if (path === '/api/overview') {
+      return apiOverview(env);
+    }
+    if (path === '/api/map') {
+      return apiMap(env);
+    }
+    if (path === '/api/routes') {
+      return apiRoutes(env);
+    }
+    if (path === '/api/quality') {
+      return apiQuality(env);
+    }
+    if (path.startsWith('/api/line/')) {
+      return apiLine(env, decodeURIComponent(path.slice('/api/line/'.length)));
     }
 
-    // Legutóbbi heartbeatek + az elmúlt óra naplója + legfrissebb perc-doboz
-    const [hb, fetches, minute] = await Promise.all([
-      env.DB.prepare(
-        `SELECT minute_key, beat_ms, tasks, ok FROM heartbeat ORDER BY id DESC LIMIT 90`,
-      ).all<{ minute_key: string; beat_ms: number; tasks: string; ok: number }>(),
-      env.DB.prepare(
-        `SELECT feed_type, status_code, result, error, created_at FROM fetch_log
-         ORDER BY id DESC LIMIT 12`,
-      ).all(),
-      env.DB.prepare(
-        `SELECT minute_key, tu, vp, lines_json FROM minute_compact ORDER BY minute_key DESC LIMIT 1`,
-      ).first<{ minute_key: string; tu: number; vp: number; lines_json: string }>(),
-    ]);
-
-    const heartbeats = hb.results ?? [];
-    const okCount = heartbeats.filter((h) => h.ok === 1).length;
-    let topLines: Array<{ route: string; med: number; n: number }> = [];
-    let alerts: Array<{ r: string[]; h: string }> = [];
-    if (minute) {
-      try {
-        const parsed = JSON.parse(minute.lines_json) as {
-          lines: Record<string, { n: number; med: number }>;
-          alerts: Array<{ r: string[]; h: string }>;
-        };
-        topLines = Object.entries(parsed.lines)
-          .filter(([, s]) => s.n > 0)
-          .map(([route, s]) => ({ route, med: s.med, n: s.n }))
-          .sort((a, b) => b.med - a.med)
-          .slice(0, 10);
-        alerts = parsed.alerts ?? [];
-      } catch {
-        // sérült lines_json – üres marad
-      }
-    }
-
-    const status = {
-      service: 'kesesfigyelo-collector',
-      minute: minuteKeyOf(new Date()),
-      uptime: {
-        percek: heartbeats.length,
-        ok: okCount,
-        arany: heartbeats.length > 0 ? Math.round((okCount / heartbeats.length) * 100) : null,
-      },
-      legutobbi_perc: minute
-        ? { minute_key: minute.minute_key, trip_update: minute.tu, jarmu: minute.vp }
-        : null,
-      top_kesett_vonalak: topLines,
-      riasztasok: alerts,
-      fetches: (fetches.results ?? []).slice(0, 6),
-    };
-
-    if (url.pathname === '/api/status') {
-      return Response.json(status);
-    }
-
-    const esc = (s: unknown): string =>
-      String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c] ?? c);
-
-    const keslesek = topLines
-      .map(
-        (l) =>
-          `<tr><td>${esc(l.route)}</td><td class="${l.med >= 300 ? 'rossz' : l.med >= 60 ? 'közepes' : ''}">${l.med} mp</td><td>${l.n} jármű</td></tr>`,
-      )
-      .join('');
-
-    const html = `<!doctype html>
-<html lang="hu">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="refresh" content="30">
-<title>Késésfigyelő v3 – gyűjtő státusz</title>
-<style>
-  body { font-family: system-ui, sans-serif; background: #0d1117; color: #e6edf3; max-width: 760px; margin: 2rem auto; padding: 0 1rem; }
-  h1 { font-size: 1.4rem; } h2 { font-size: 1rem; color: #8b949e; margin-top: 2rem; }
-  table { border-collapse: collapse; width: 100%; }
-  td, th { padding: .35rem .6rem; border-bottom: 1px solid #21262d; text-align: left; font-size: .95rem; }
-  .rossz { color: #f85149; font-weight: 600; } .közepes { color: #d29922; }
-  .kartya { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: .8rem 1rem; margin: .5rem 0; }
-  .szam { font-size: 1.6rem; font-weight: 700; }
-  .sor { display: flex; gap: 1rem; flex-wrap: wrap; }
-  .kis { color: #8b949e; font-size: .85rem; }
-  a { color: #58a6ff; }
-</style>
-</head>
-<body>
-<h1>🚍 Késésfigyelő v3 – gyűjtő státusz</h1>
-<p class="kis">Percenkénti BKK GTFS-RT gyűjtő a Cloudflare free tieren. A teljes 9 oldalas felület a fázis 4-ben érkezik. Frissül 30 mp-ként.</p>
-
-<div class="sor">
-  <div class="kartya"><div class="szam">${status.uptime.arany ?? '–'}%</div><div class="kis">üzemidő (utolsó ${status.uptime.percek} perc)</div></div>
-  <div class="kartya"><div class="szam">${esc(status.legutobbi_perc?.minute_key ?? '–')}</div><div class="kis">legutóbbi perc · ${esc(status.legutobbi_perc?.trip_update ?? 0)} trip update · ${esc(status.legutobbi_perc?.jarmu ?? 0)} jármű</div></div>
-</div>
-
-<h2>Legkésőbb lévő vonalak (legutóbbi perc)</h2>
-<table><tr><th>vonal</th><th>medián késés</th><th>minta</th></tr>${keslesek || '<tr><td colspan="3" class="kis">nincs adat</td></tr>'}</table>
-
-<h2>Aktív riasztások a feedben</h2>
-${alerts.length > 0
-  ? `<ul>${alerts.map((a) => `<li>${esc(a.h)} <span class="kis">(${(a.r ?? []).map(esc).join(', ')})</span></li>`).join('')}</ul>`
-  : '<p class="kis">nincs riasztás (vagy a perc DUPLICATE volt – a riasztás-tábla a fázis 5-ben jön)</p>'}
-
-<h2>Gépi végpontok</h2>
-<p class="kis"><a href="/api/status">/api/status</a> (JSON) · <a href="/healthz">/healthz</a></p>
-</body>
-</html>`;
-
-    return new Response(html, { headers: { 'content-type': 'text/html; charset=utf-8' } });
+    // Minden nem-API kérés a static assets (Astro build) felé megy.
+    return env.ASSETS.fetch(request);
   },
 };
+
+// ---------------------------------------------------------------------------
+// Végpontok
+// ---------------------------------------------------------------------------
+
+async function apiStatus(env: Env): Promise<Response> {
+  const heartbeats = await env.DB.prepare(
+    `SELECT minute_key, beat_ms, tasks, ok FROM heartbeat ORDER BY id DESC LIMIT 90`,
+  ).all();
+  return Response.json({
+    service: 'kesesfigyelo-collector',
+    minute: minuteKeyOf(new Date()),
+    heartbeats: heartbeats.results ?? [],
+  });
+}
+
+/** routes.json META KV-ből (a vonalválasztóhoz). */
+async function loadRoutes(env: Env): Promise<Record<string, { short: string; long: string; type: number; color: string }> | null> {
+  const cached = await env.META.get('static:routes');
+  if (cached) {
+    try {
+      return JSON.parse(cached);
+    } catch {
+      // sérült cache – újratöltjük
+    }
+  }
+  const raw = await env.META.get('routes.json');
+  if (!raw) return null;
+  await env.META.put('static:routes', raw, { expirationTtl: 24 * 3600 });
+  return JSON.parse(raw);
+}
+
+async function apiRoutes(env: Env): Promise<Response> {
+  const routes = await loadRoutes(env);
+  if (!routes) return Response.json({ error: 'routes.json nem érhető el' }, { status: 503 });
+  return Response.json(routes);
+}
+
+async function apiOverview(env: Env): Promise<Response> {
+  const now = new Date();
+  const today = dayOf(now);
+
+  // Legutolsó perc-doboz + az elmúlt 24 óra órai sorozat
+  const [minute, hours, hb] = await Promise.all([
+    env.DB.prepare(
+      `SELECT minute_key, tu, vp, lines_json FROM minute_compact ORDER BY minute_key DESC LIMIT 1`,
+    ).first<{ minute_key: string; tu: number; vp: number; lines_json: string }>(),
+    env.DB.prepare(
+      `SELECT day, hour, route_id, n, med, late, veh FROM line_hour
+       WHERE day = ? OR (day = ? AND hour <= ?) ORDER BY day, hour`,
+    ).bind(today, today, now.getUTCHours()).all(),
+    env.DB.prepare(
+      `SELECT count(*) AS n, sum(ok) AS ok FROM (
+         SELECT ok FROM heartbeat ORDER BY id DESC LIMIT 1440)`,
+    ).first<{ n: number; ok: number }>(),
+  ]);
+
+  // 24h trend: óránkénti hálózati medián (a vonalmediánok mediánja)
+  const trend = new Map<string, { meds: number[]; late: number; n: number; veh: number }>();
+  for (const row of (hours.results ?? []) as Array<{ day: string; hour: number; route_id: string; n: number; med: number; late: number; veh: number }>) {
+    const key = `${row.day} ${String(row.hour).padStart(2, '0')}`;
+    let t = trend.get(key);
+    if (!t) {
+      t = { meds: [], late: 0, n: 0, veh: 0 };
+      trend.set(key, t);
+    }
+    if (row.n > 0) t.meds.push(row.med);
+    t.late += row.late;
+    t.n += row.n;
+    t.veh += row.veh;
+  }
+  const trendArr = [...trend.entries()].map(([k, v]) => ({
+    ora: k,
+    med: v.meds.length > 0 ? Math.round(v.meds.sort((a, b) => a - b)[Math.floor(v.meds.length / 2)]) : null,
+    late: v.late,
+    n: v.n,
+    veh: v.veh,
+  }));
+
+  // KPI-k a legutóbbi percből
+  let lines: Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }> = {};
+  let alerts: Array<{ r: string[]; h: string }> = [];
+  if (minute) {
+    try {
+      const parsed = JSON.parse(minute.lines_json) as { lines: typeof lines; alerts: typeof alerts };
+      lines = parsed.lines ?? {};
+      alerts = parsed.alerts ?? [];
+    } catch {
+      // sérült – üres marad
+    }
+  }
+  const lineArr = Object.entries(lines)
+    .filter(([, s]) => s.n > 0)
+    .map(([route, s]) => ({ route, ...s }))
+    .sort((a, b) => b.med - a.med);
+  const meds = lineArr.map((l) => l.med).sort((a, b) => a - b);
+  const kpis = {
+    halozati_med: meds.length > 0 ? meds[Math.floor(meds.length / 2)] : null,
+    legrosszabb: lineArr[0] ?? null,
+    legjobb: lineArr[lineArr.length - 1] ?? null,
+    jaratok_szama: lineArr.length,
+    kesesben: lineArr.filter((l) => l.med >= 300).length,
+    jarmuvek: minute?.vp ?? 0,
+    riasztasok: alerts.length,
+  };
+
+  return Response.json({
+    perc: minute?.minute_key ?? null,
+    uptime: hb?.n ? Math.round(((hb.ok ?? 0) / hb.n) * 100) : null,
+    kpis,
+    trend: trendArr.slice(-24),
+    top_kesettek: lineArr.slice(0, 15),
+    riasztasok: alerts,
+  });
+}
+
+async function apiLine(env: Env, route: string): Promise<Response> {
+  if (!/^[A-Za-z0-9_-]{1,20}$/.test(route)) {
+    return Response.json({ error: 'Érvénytelen route_id' }, { status: 400 });
+  }
+  const [hours, days, stops] = await Promise.all([
+    env.DB.prepare(
+      `SELECT day, hour, n, avg, med, p90, max, late, veh, res_n, stops_json
+       FROM line_hour WHERE route_id = ? ORDER BY day DESC, hour DESC LIMIT 72`,
+    ).bind(route).all(),
+    env.DB.prepare(
+      `SELECT day, n, avg, med, p90, max, late, veh, res_n FROM line_day
+       WHERE route_id = ? ORDER BY day DESC LIMIT 30`,
+    ).bind(route).all(),
+    loadStops(env),
+  ]);
+
+  const hoursArr = ((hours.results ?? []) as Array<Record<string, unknown>>).map((h) => {
+    let stopList: Array<{ stop: string; sum: number; n: number; name?: string }> = [];
+    if (h.stops_json) {
+      try {
+        stopList = (JSON.parse(h.stops_json as string) as Array<{ stop: string; sum: number; n: number }>).map((s) => ({
+          ...s,
+          name: stops?.[s.stop]?.name,
+        }));
+      } catch {
+        // sérült – üres
+      }
+    }
+    const { stops_json: _s, ...rest } = h;
+    return { ...rest, stops: stopList };
+  });
+
+  return Response.json({ route, hours: hoursArr, days: days.results ?? [] });
+}
+
+async function apiMap(env: Env): Promise<Response> {
+  const [latest, stops] = await Promise.all([
+    env.META.get('latest:vp'),
+    loadStops(env),
+  ]);
+  let vehicles: unknown[] = [];
+  let perc: string | null = null;
+  if (latest) {
+    try {
+      const parsed = JSON.parse(latest) as { minute: string; vehicles: Array<{ route: string; lat: number; lon: number; vid: string }> };
+      perc = parsed.minute;
+      vehicles = parsed.vehicles.filter((v) => v.lat !== 0 && v.lon !== 0);
+    } catch {
+      // sérült – üres
+    }
+  }
+  return Response.json({ perc, vehicles, stops });
+}
+
+async function apiQuality(env: Env): Promise<Response> {
+  const [hb24, fetches, resolveKeys] = await Promise.all([
+    env.DB.prepare(
+      `SELECT count(*) AS n, sum(ok) AS ok, min(minute_key) AS elso, max(minute_key) AS utolso
+       FROM (SELECT minute_key, ok FROM heartbeat ORDER BY id DESC LIMIT 1440)`,
+    ).first(),
+    env.DB.prepare(
+      `SELECT result, count(*) AS n FROM (
+         SELECT result FROM fetch_log ORDER BY id DESC LIMIT 4320) GROUP BY result`,
+    ).all(),
+    env.META.list({ prefix: 'resolve:' }),
+  ]);
+
+  const resolveStats: Array<{ ora: string; total: number; resolved: number; arany: number }> = [];
+  for (const key of resolveKeys.keys.slice(-24)) {
+    const raw = await env.META.get(key.name);
+    if (!raw) continue;
+    try {
+      const s = JSON.parse(raw) as { total: number; resolved: number };
+      resolveStats.push({ ora: key.name.slice(8), total: s.total, resolved: s.resolved, arany: s.total > 0 ? Math.round((s.resolved / s.total) * 100) : 0 });
+    } catch {
+      // sérült – átugorjuk
+    }
+  }
+
+  return Response.json({
+    uzemido_24h: hb24,
+    fetch_24h: fetches.results ?? [],
+    feloldas: resolveStats,
+  });
+}

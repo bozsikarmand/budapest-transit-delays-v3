@@ -1,0 +1,159 @@
+---
+// Alap elrendezés: oldalsáv-navigáció a 9 oldalhoz (Mintlify-jellegű sötét téma).
+interface Props {
+  title: string;
+  description?: string;
+}
+const { title, description = 'Budapesti közösségi közlekedés késésfigyelője – percenként friss adatok a BKK GTFS-RT feedjeiből, a Cloudflare free tieren.' } = Astro.props;
+
+const NAV = [
+  { href: '/', label: 'Áttekintő', icon: '⌂' },
+  { href: '/vonal/', label: 'Vonal részletesen', icon: '𝌆' },
+  { href: '/terkep/', label: 'Térkép', icon: '◎' },
+  { href: '/elemzes/', label: 'Elemzés', icon: '∿' },
+  { href: '/osszehasonlitas/', label: 'Összehasonlítás', icon: '⇄' },
+  { href: '/naptar/', label: 'Naptár', icon: '▦' },
+  { href: '/adatminoseg/', label: 'Adatminőség', icon: '✓' },
+  { href: '/haromnap/', label: '3 nap egyben', icon: '≋' },
+  { href: '/funkciok/', label: 'Funkciók', icon: '⚙' },
+  { href: '/modszertan/', label: 'Módszertan (MDX)', icon: '✎' },
+];
+const current = Astro.url.pathname;
+const isActive = (href: string): boolean =>
+  href === '/' ? current === '/' : current.startsWith(href);
+---
+
+<!doctype html>
+<html lang="hu">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="description" content={description} />
+  <title>{title} · Késésfigyelő v3</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚍</text></svg>" />
+  <style is:global>
+    :root {
+      --bg: #0d1117;
+      --bg-kartya: #111318;
+      --bg-emelkedett: #161b22;
+      --szegely: #262b33;
+      --szoveg: #e6edf3;
+      --szoveg-halk: #8b949e;
+      --kiemel: #58a6ff;
+      --jo: #3fb950;
+      --kozepes: #d29922;
+      --rossz: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+      background: var(--bg);
+      color: var(--szoveg);
+      display: flex;
+      min-height: 100vh;
+    }
+    a { color: var(--kiemel); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+
+    /* Oldalsáv */
+    .oldalsav {
+      width: 240px;
+      flex-shrink: 0;
+      border-right: 1px solid var(--szegely);
+      padding: 1.2rem 0.8rem;
+      position: sticky;
+      top: 0;
+      height: 100vh;
+      overflow-y: auto;
+    }
+    .oldalsav .logo { font-size: 1.15rem; font-weight: 700; padding: 0 0.6rem 1rem; }
+    .oldalsav nav a {
+      display: flex;
+      gap: 0.6rem;
+      align-items: center;
+      padding: 0.42rem 0.6rem;
+      border-radius: 7px;
+      color: var(--szoveg-halk);
+      font-size: 0.93rem;
+      margin-bottom: 2px;
+    }
+    .oldalsav nav a:hover { background: var(--bg-emelkedett); text-decoration: none; color: var(--szoveg); }
+    .oldalsav nav a.aktiv { background: var(--bg-emelkedett); color: var(--szoveg); font-weight: 600; }
+    .oldalsav .lablec { margin-top: 2rem; padding: 0 0.6rem; font-size: 0.78rem; color: var(--szoveg-halk); }
+
+    /* Tartalom */
+    main { flex: 1; padding: 1.6rem 2rem 4rem; max-width: 1080px; }
+    h1 { font-size: 1.5rem; margin: 0 0 0.3rem; }
+    h2 { font-size: 1.05rem; color: var(--szoveg-halk); font-weight: 600; margin: 2rem 0 0.8rem; }
+    .alcim { color: var(--szoveg-halk); font-size: 0.92rem; margin: 0 0 1.4rem; }
+
+    /* Kártyák */
+    .kartya {
+      background: var(--bg-kartya);
+      border: 1px solid var(--szegely);
+      border-radius: 12px;
+      padding: 1rem 1.2rem;
+    }
+    .kartyak { display: flex; gap: 0; flex-wrap: wrap; }
+    .kartyak .kartya { flex: 1 1 150px; border-radius: 0; }
+    .kartyak .kartya:first-child { border-radius: 12px 0 0 12px; }
+    .kartyak .kartya:last-child { border-radius: 0 12px 12px 0; }
+    .kartyak .kartya:only-child { border-radius: 12px; }
+    .szam { font-size: 1.55rem; font-weight: 700; }
+    .cimke { color: var(--szoveg-halk); font-size: 0.83rem; margin-top: 0.15rem; }
+
+    table { border-collapse: collapse; width: 100%; font-size: 0.93rem; }
+    th, td { padding: 0.45rem 0.7rem; border-bottom: 1px solid var(--szegely); text-align: left; }
+    th { color: var(--szoveg-halk); font-weight: 600; font-size: 0.85rem; }
+    tr:hover td { background: var(--bg-emelkedett); }
+    .rossz { color: var(--rossz); font-weight: 600; }
+    .kozepes { color: var(--kozepes); }
+    .jo { color: var(--jo); }
+    .halk { color: var(--szoveg-halk); font-size: 0.85rem; }
+
+    .tobblet { margin-top: 1rem; }
+    .gomb {
+      display: inline-block; background: var(--bg-emelkedett); border: 1px solid var(--szegely);
+      color: var(--szoveg); border-radius: 7px; padding: 0.35rem 0.8rem; font-size: 0.9rem; cursor: pointer;
+    }
+    .gomb:hover { border-color: var(--kiemel); }
+    select.gomb { background: var(--bg-kartya); }
+
+    /* MDX / módszertan */
+    .mdx h2 { color: var(--szoveg); font-size: 1.25rem; margin-top: 2.2rem; }
+    .mdx h3 { font-size: 1.05rem; margin-top: 1.6rem; }
+    .mdx p, .mdx li { line-height: 1.65; }
+    .mdx code { background: var(--bg-emelkedett); padding: 0.1rem 0.35rem; border-radius: 5px; font-size: 0.88em; }
+    .mdx pre { background: var(--bg-emelkedett); border: 1px solid var(--szegely); border-radius: 10px; padding: 0.9rem 1.1rem; overflow-x: auto; }
+
+    #terkep { height: 560px; border-radius: 12px; border: 1px solid var(--szegely); }
+
+    @media (max-width: 860px) {
+      body { flex-direction: column; }
+      .oldalsav { width: 100%; height: auto; position: static; border-right: none; border-bottom: 1px solid var(--szegely); }
+      .oldalsav nav { display: flex; flex-wrap: wrap; gap: 4px; }
+      main { padding: 1rem; }
+    }
+  </style>
+</head>
+<body>
+  <aside class="oldalsav">
+    <div class="logo">🚍 Késésfigyelő <span class="halk">v3</span></div>
+    <nav>
+      {NAV.map((i) => (
+        <a href={i.href} class={isActive(i.href) ? 'aktiv' : ''}><span>{i.icon}</span>{i.label}</a>
+      ))}
+    </nav>
+    <div class="lablec">
+      Adat: BKK OpenData (CC BY 4.0)<br />
+      Percenként gyűjtve · Cloudflare free tier<br />
+      <a href="/api/status">/api/status</a> · <a href="/healthz">/healthz</a>
+    </div>
+  </aside>
+  <main>
+    <h1>{title}</h1>
+    <slot />
+  </main>
+</body>
+</html>

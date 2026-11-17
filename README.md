@@ -71,7 +71,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 | D1 tárhely | 500 MB/db | ~150 MB, a line_day +4 MB/év | ~30% |
 | KV írás | 100 000/nap | ~7–8k/nap | ~8% |
 | KV tárhely | 1 GB | ~150 MB élő | ~15% |
-| R2 | 10 GB, olvasás 10M/hó | 2×5,6 MB/nap, 7 napos lejárattal | ~0% |
+| META KV (artifact) | a KV limit része | 2×5,6 MB/nap, 7 napos TTL | a KV ~8%-án belül |
 | Pages build | 500/hó | 1 éjjeli | 6% |
 | GitLab CI (gitlab.com) | 400 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | ~30% / 0% |
 
@@ -85,7 +85,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, nyers KV, fetch_log + heartbeat (D1 batch), multiplexer, `/` és `/healthz` végpontok, deployolva
 - ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés!), perc-doboz (`minute_compact`), órai (`line_hour`) és napi (`line_day`) levezetés, retenciós takarítás, `latest:vp` térkép-KV, szeletelt parse CPU-guarddal – élesben működik
-- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) R2-ben (`kesesfigyelo-static`, 7 napos lejárattal), resolver az órai levezetésben (offline teszt: 99,8% feloldás), **GitLab CI**-ban fut (`.gitlab-ci.yml`, napi 02:20 UTC schedule) – **a `CLOUDFLARE_API_TOKEN` CI-változó beállítása a felhasználóra vár**
+- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) META KV-ben (7 napos TTL – a v3-ban semmi sem igényel fizetési módot), resolver az órai levezetésben (offline teszt: 99,8% feloldás), **GitLab CI**-ban fut (`.gitlab-ci.yml`, napi 02:20 UTC schedule) – **a `CLOUDFLARE_API_TOKEN` CI-változó beállítása a felhasználóra vár**
 - ⬜ Fázis 4: Astro + MDX frontend (nicelydone UI), 9 oldal
 - ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe, riasztás-tábla
 - ⬜ Fázis 6: keményítés – cache, rate limit, adatminőség oldal, MDX módszertan

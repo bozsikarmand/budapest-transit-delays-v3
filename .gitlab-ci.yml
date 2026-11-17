@@ -5,10 +5,12 @@
 # A job az ÉPPEN aktuális és a HOLNAPI napot is legyártja –
 # az éjszakai órákban mindkét artifact kell a feloldáshoz.
 #
+# Tárolás: META KV (R2 helyett) – a v3-ban semmi sem igényel fizetési módot.
+#
 # Ütemezés: GitLab > Build > Pipeline schedules → napi 02:20 UTC
 #   (a .gitlab-ci.yml-ben nem lehet cron-t megadni, a UI-n kell felvenni)
 # Szükséges CI változó (Settings > CI/CD > Variables, masked):
-#   CLOUDFLARE_API_TOKEN – R2 írásjoggal (ugyanaz, amit a worker deployol)
+#   CLOUDFLARE_API_TOKEN – KV írásjoggal (ugyanaz, amit a worker deployol)
 
 statikus-gtfs-artifact:
   image: python:3.13-slim
@@ -22,8 +24,12 @@ statikus-gtfs-artifact:
     - python3 scripts/build-static.py --out-dir out
     - python3 scripts/build-static.py --out-dir out --tomorrow
     - npm install --no-save wrangler@4
+    # a kfg-meta névtér id-ja a provision során váltohat – dinamikusan
+    - META_ID=$(npx wrangler kv namespace list | grep -oP '"kfg-meta".*?"id": "\K[^"]+' | head -1)
+    - test -n "$META_ID"
     - |
       for f in out/stop_times_*.bin out/stops.json out/routes.json; do
-        npx wrangler r2 object put "kesesfigyelo-static/$(basename "$f")" --file="$f"
+        npx wrangler kv key put "$(basename "$f")" --namespace-id="$META_ID" \
+          --path="$f" --expiration-ttl=604800
       done
     - cat out/meta.json
