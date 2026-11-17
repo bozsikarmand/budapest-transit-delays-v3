@@ -1,0 +1,29 @@
+# Statikus GTFS artifact-építő – GitLab CI (a kanonikus CI; a GitHub csak tükör)
+#
+# Éjjel 02:20 UTC (03:20 CET) – a BKK statikus GTFS ekkor már friss,
+# a szolgáltatási nap (BP-idő szerinti éjfél) rég átfordult.
+# A job az ÉPPEN aktuális és a HOLNAPI napot is legyártja –
+# az éjszakai órákban mindkét artifact kell a feloldáshoz.
+#
+# Ütemezés: GitLab > Build > Pipeline schedules → napi 02:20 UTC
+#   (a .gitlab-ci.yml-ben nem lehet cron-t megadni, a UI-n kell felvenni)
+# Szükséges CI változó (Settings > CI/CD > Variables, masked):
+#   CLOUDFLARE_API_TOKEN – R2 írásjoggal (ugyanaz, amit a worker deployol)
+
+statikus-gtfs-artifact:
+  image: python:3.13-slim
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+  timeout: 30 minutes
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq nodejs npm
+  script:
+    - python3 scripts/build-static.py --out-dir out
+    - python3 scripts/build-static.py --out-dir out --tomorrow
+    - npm install --no-save wrangler@4
+    - |
+      for f in out/stop_times_*.bin out/stops.json out/routes.json; do
+        npx wrangler r2 object put "kesesfigyelo-static/$(basename "$f")" --file="$f"
+      done
+    - cat out/meta.json
