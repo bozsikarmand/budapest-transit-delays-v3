@@ -33,22 +33,22 @@
   "kv_namespaces": [
     {
       "binding": "RT_RAW",
-      "id": "86a4271d438842cab586d449d7d4d304"
+      "id": "66b8729e48ae46589a6c74a29f4b943a"
     },
     {
       "binding": "SEEN",
-      "id": "903c3f4f17ef4781b991474f180a5108"
+      "id": "5c5d26666e9e4ce186f8f898f2a496f6"
     },
     {
       "binding": "META",
-      "id": "54ffc48b8846452bb561b99ef3797e96"
+      "id": "56052644860b4027a893c19d7cfe1f13"
     }
   ],
   "d1_databases": [
     {
       "binding": "DB",
       "database_name": "kesesfigyelo",
-      "database_id": "3ad21ee8-9d68-4a33-9967-ca3293b01696",
+      "database_id": "cfaddd23-a736-4157-bcb8-5a907f93bf8d",
       "migrations_dir": "../../d1/migrations"
     }
   ]

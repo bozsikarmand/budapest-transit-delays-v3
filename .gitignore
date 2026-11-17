@@ -7,3 +7,5 @@ dist/
 # BKK minta-feedek (nagy binárisok, ne kerüljenek gitbe)
 samples/*.pb
 samples/*.bin
+apps/web/.astro/
+apps/web/dist/

@@ -30,6 +30,6 @@ statikus-gtfs-artifact:
     - |
       for f in out/stop_times_*.bin out/stops.json out/routes.json; do
         npx wrangler kv key put "$(basename "$f")" --namespace-id="$META_ID" \
-          --path="$f" --expiration-ttl=604800
+          --path="$f" --ttl=604800 --remote
       done
     - cat out/meta.json

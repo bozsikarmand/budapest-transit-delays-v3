@@ -1,0 +1,53 @@
+---
+// Átmeneti kezdőlap (fázis 4-ig): a gyűjtő státusza élőben, a teljes UI érkezik.
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Késésfigyelő v3" description="Budapesti közösségi közlekedés késésfigyelője – percenkénti BKK GTFS-RT gyűjtés a Cloudflare free tieren.">
+  <p class="alcim">
+    Percenként gyűjtjük a BKK valós idejű adatait. A teljes 9 oldalas felület (áttekintő, vonal, térkép,
+    elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, funkciók) a fázis 4-ben érkezik –
+    addig az élő adatok az alábbi végpontokban érhetők el.
+  </p>
+
+  <div class="kartyak">
+    <div class="kartya"><div class="szam" id="perc">…</div><div class="cimke">legutóbbi perc</div></div>
+    <div class="kartya"><div class="szam" id="tu">…</div><div class="cimke">trip update</div></div>
+    <div class="kartya"><div class="szam" id="vp">…</div><div class="cimke">jármű a hálózaton</div></div>
+    <div class="kartya"><div class="szam" id="uptime">…</div><div class="cimke">üzemidő (24 h)</div></div>
+  </div>
+
+  <h2>Legkésőbb lévő vonalak (legutóbbi perc)</h2>
+  <div class="kartya">
+    <table>
+      <tr><th>vonal</th><th>medián késés</th><th>minta</th></tr>
+      <tbody id="tabla"><tr><td colspan="3" class="halk">betöltés…</td></tr></tbody>
+    </table>
+  </div>
+
+  <p class="halk tobblet">
+    Gépi végpontok: <a href="/api/status">/api/status</a> · <a href="/api/overview">/api/overview</a> ·
+    <a href="/api/map">/api/map</a> · <a href="/api/quality">/api/quality</a> · <a href="/healthz">/healthz</a>
+  </p>
+
+  <script>
+    async function frissit() {
+      try {
+        const r = await fetch('/api/overview');
+        const d = await r.json();
+        document.getElementById('perc')!.textContent = d.perc ?? '–';
+        document.getElementById('tu')!.textContent = d.legutobbi_perc ? String(d.kpis?.jaratok_szama ?? '–') : '–';
+        document.getElementById('vp')!.textContent = d.kpis?.jarmuvek ?? '–';
+        document.getElementById('uptime')!.textContent = d.uptime != null ? d.uptime + '%' : '–';
+        const tb = document.getElementById('tabla')!;
+        tb.innerHTML = (d.top_kesettek ?? []).slice(0, 10).map((l: { route: string; med: number; n: number }) =>
+          `<tr><td>${l.route}</td><td class="${l.med >= 300 ? 'rossz' : l.med >= 60 ? 'kozepes' : ''}">${l.med} mp</td><td>${l.n} jármű</td></tr>`
+        ).join('') || '<tr><td colspan="3" class="halk">nincs adat</td></tr>';
+      } catch {
+        document.getElementById('tabla')!.innerHTML = '<tr><td colspan="3" class="halk">az API pillanatnyilag nem érhető el</td></tr>';
+      }
+    }
+    frissit();
+    setInterval(frissit, 30000);
+  </script>
+</Base>
