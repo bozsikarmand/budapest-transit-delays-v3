@@ -27,7 +27,7 @@ dedup + rebuild), ugyanazok a mutatók és oldalak, de minden a CF free tieren f
 BKK GTFS-RT (TripUpdates, VehiclePositions, Alerts)
    │  percenként (1 cron trigger, multiplexer)
    ▼
-apps/collector (Worker)                    .github/workflows (fázis 3)
+apps/collector (Worker)                    .gitlab-ci.yml (fázis 3)
   fetch + dedup (feed_timestamp)             BKK statikus GTFS zip → tömör JSON
   nyers payload → KV RT_RAW (3 óra TTL)              │
   protobuf fejléc → feed_timestamp                   ▼
@@ -73,7 +73,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 | KV tárhely | 1 GB | ~150 MB élő | ~15% |
 | R2 | 10 GB, olvasás 10M/hó | 2×5,6 MB/nap, 7 napos lejárattal | ~0% |
 | Pages build | 500/hó | 1 éjjeli | 6% |
-| GitHub Actions | 2 000 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | 6% / 0% |
+| GitLab CI (gitlab.com) | 400 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | ~30% / 0% |
 
 ## Éles példány
 
@@ -85,7 +85,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, nyers KV, fetch_log + heartbeat (D1 batch), multiplexer, `/` és `/healthz` végpontok, deployolva
 - ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés!), perc-doboz (`minute_compact`), órai (`line_hour`) és napi (`line_day`) levezetés, retenciós takarítás, `latest:vp` térkép-KV, szeletelt parse CPU-guarddal – élesben működik
-- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) R2-ben (`kesesfigyelo-static`, 7 napos lejárattal), resolver az órai levezetésben (offline teszt: 99,8% feloldás), GH Actions workflow kész – **a repo létrehozása + `CLOUDFLARE_API_TOKEN` secret a felhasználóra vár**
+- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) R2-ben (`kesesfigyelo-static`, 7 napos lejárattal), resolver az órai levezetésben (offline teszt: 99,8% feloldás), **GitLab CI**-ban fut (`.gitlab-ci.yml`, napi 02:20 UTC schedule) – **a `CLOUDFLARE_API_TOKEN` CI-változó beállítása a felhasználóra vár**
 - ⬜ Fázis 4: Astro + MDX frontend (nicelydone UI), 9 oldal
 - ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe, riasztás-tábla
 - ⬜ Fázis 6: keményítés – cache, rate limit, adatminőség oldal, MDX módszertan
