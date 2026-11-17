@@ -86,14 +86,17 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
   üzemidő, top késett vonalak (a teljes 9 oldalas UI a fázis 4-ben jön)
 - **JSON:** `/api/status` · **ping:** `/healthz`
 
-## Állapot
+## Állapot (2026-11-17 este – minden fázis élőben)
 
-- ✅ **Fázis 1**: collector váz – fetch, dedup, nyers KV, fetch_log + heartbeat (D1 batch), multiplexer, `/` és `/healthz` végpontok, deployolva
-- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés!), perc-doboz (`minute_compact`), órai (`line_hour`) és napi (`line_day`) levezetés, retenciós takarítás, `latest:vp` térkép-KV, szeletelt parse CPU-guarddal – élesben működik
-- ✅ **Fázis 3**: statikus GTFS artifact-építő (`scripts/build-static.py`, napi szűrés: 284k → ~40k járat, 5,6 MB) META KV-ben (7 napos TTL – a v3-ban semmi sem igényel fizetési módot), resolver az órai levezetésben (offline teszt: 99,8% feloldás), **GitLab CI**-ban fut (`.gitlab-ci.yml`, napi 02:20 UTC schedule) – **a `CLOUDFLARE_API_TOKEN` CI-változó beállítása a felhasználóra vár**
-- ⬜ Fázis 4: Astro + MDX frontend (nicelydone UI), 9 oldal
-- ⬜ Fázis 5: AI proxy (Groq, per-IP cap), ntfy digest, API-probe, riasztás-tábla
-- ⬜ Fázis 6: keményítés – cache, rate limit, adatminőség oldal, MDX módszertan
+- ✅ **Fázis 1**: collector váz – fetch, dedup, fetch_log + heartbeat (D1 batch), multiplexer
+- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés, CPU-guardos szeletelés), perc-doboz, órai/napi levezetés, retenció
+- ✅ **Fázis 3**: statikus GTFS artifact (napi szűrés 284k → ~40k járat, KFG2 hash-index) META KV-ben, perces statikus feloldás (99%+), GitLab CI (napi 02:20 UTC)
+- ✅ **Fázis 4**: 10 oldalas Astro + MDX UI (áttekintő, vonal + élő perces görbe, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, AI-asszisztens, funkciók, módszertan)
+- ✅ **Fázis 5**: AI proxy (Groq, per-IP cap), riasztás-napló, napi digest + ntfy push, API-probe
+- ✅ **Fázis 6**: keményítés – API-cache (Cache API), D1-digesztek + SQL-olvasztás, perces „ma” görbék, adatminőség oldal, MDX módszertan
+- 🏆 **Élő bizonyíték 2026-11-17 15:05 UTC**: a 14. óra levezetése nappali csúcson – 280 vonal, 376k megfigyelés, 190k statikus feloldás, kivétel és kvóta-túllépés nélkül
+
+Ismert átmeneti nyomok: a mai 12–13. óra hiányzik a `line_hour`-ból (a délelőtti átállás órái; a perc-szintű nyers adat megvan), holnapra teljes lesz a nap.
 
 ## Gyorsindítás
 
