@@ -1,0 +1,47 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="3 nap egyben">
+  <p class="alcim">Ugyanannak a viszonylatnak az órai mediánja az utolsó három napon, egymáson.</p>
+
+  <p><select id="valaszto" class="gomb"><option value="">viszonylat betöltése…</option></select>
+     <span class="halk">(a mai nap a legutolsó rendelkezésre álló szolgáltatási napokkal együtt)</span></p>
+  <div class="kartya" style="height:300px"><canvas id="graf"></canvas></div>
+
+  <script>
+    import { loadRoutes, loadLine } from '../lib/api';
+    import { Chart, darkOpts, lineDataset } from '../lib/chart';
+
+    const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
+    let chart: Chart | null = null;
+    const szinek = ['#3fb950', '#d29922', '#58a6ff'];
+
+    async function init() {
+      const routes = await loadRoutes();
+      const ids = Object.keys(routes).sort((a, b) => (routes[a].short || a).localeCompare(routes[b].short || b, 'hu'));
+      valaszto.innerHTML = ids.map((id) => `<option value="${id}">${routes[id].short || id}</option>`).join('');
+      valaszto.value = ids.find((i) => routes[i].type === 1) ?? ids[0];
+      await mutat();
+    }
+
+    async function mutat() {
+      const { hours } = await loadLine(valaszto.value);
+      const napok = [...new Set(hours.map((h) => h.day))].sort().slice(-3);
+      const labels = Array.from({ length: 24 }, (_, i) => String(i).padStart(2, '0'));
+      const datasets = napok.map((nap, i) => ({
+        ...lineDataset(nap, szinek[(szinek.length - napok.length + i) % szinek.length]),
+        data: labels.map((_, h) => hours.find((x) => x.day === nap && x.hour === h)?.med ?? null),
+      }));
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById('graf') as HTMLCanvasElement, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { ...darkOpts, plugins: { ...darkOpts.plugins, legend: { display: true, labels: { color: '#8b949e' } } }, spanGaps: true },
+      });
+    }
+
+    valaszto.addEventListener('change', () => mutat().catch(() => {}));
+    init().catch(() => {});
+  </script>
+</Base>

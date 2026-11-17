@@ -1,0 +1,60 @@
+---
+title: Módszertan
+description: Hogyan gyűlnek és számítódnak a késésadatok a Késésfigyelő v3-ban.
+---
+
+import Base from '../layouts/Base.astro';
+
+export const components = {};
+
+<Base title="Módszertan" prose>
+
+## Forrás és gyűjtés
+
+A rendszer percenként tölti le a BKK FUTÁR **GTFS-RT** feedjeit
+(`TripUpdates`, `VehiclePositions`, `Alerts`) az OpenData API-n keresztül.
+Minden sikeres letöltés nyersen bekerül KV tárolóba **3 órás** megőrzéssel –
+ha a feldolgozás hibázna, a nyers adatból minden újraépíthető.
+
+A duplikációt a feed saját `feed_timestamp` mezője alapján szűrjük
+(48 órás ablak): ugyanazt az adatot kétszer nem dolgozzuk fel.
+
+## A késés definíciója
+
+A BKK **nem küldi** a GTFS-RT `delay` mezőt. A késést a v2-től örökölt
+módon számoljuk:
+
+```
+késés_mp = becsült indulás − menetrendi indulás
+```
+
+A menetrendi horgony forrása kétlépcsős:
+
+1. **Realtime horgony** – a BKK realcity kiterjesztése az STU 1006 mezőjében (`scheduled_departure`); a megállók ~14%-ához érkezik el.
+2. **Statikus pótlás** – a horgony nélküli járatok a perces `pending_json`-ba gyűlnek; az órai levezetésben a napi statikus GTFS artifactből oldjuk fel (`trip_id` egyezés, `stop_sequence` → menetrendi másodperc, a szolgáltatási nap budapesti éjféljéhez relatívan). A mért feloldási arány **99%+**.
+
+## Aggregálás és retenció
+
+```
+szint   tábla            megőrzés   tartalom
+perc    minute_compact   3 nap      vonalankénti {n, avg, med, p90, max, ≥5perc}
+óra     line_hour        30 nap     + top megállók, statikus feloldás száma
+nap     line_day         végleges   a szolgáltatási nap mutatói
+```
+
+A járműszintű késés a járat STU-késleltetéseinek **mediánja**; a vonalérték a
+járművek mediánja, a hálózati érték a vonalak mediánja.
+
+## Free-tier fegyelem
+
+- Egyetlen Worker, **egy cron trigger**: a perc-tick multiplexer dönti el, hogy a perc / órai / napi feladat fut-e.
+- A decoder 6 ms-os CPU-guarddal szeletel; a feldolgozatlan maradék KV-kurzorral a következő perces invocationben folytatódik.
+- D1 írás naponta ~28 ezer sor (limit: 100 ezer), kötegelt batch-ekben.
+- A statikus artifactek (5,6 MB / nap) META KV-ben, 7 napos TTL-lel – semmi sem igényel fizetési módot.
+
+## Korlátok
+
+- A per-jármű nyers sorok nem maradnak meg (csak aggregátum) – az elemzések az aggregált szinteken futnak.
+- A megálló-szintű halmozódás csak a késéses járművekből épül (≥1 perc), vonalanként top 30 megállóval.
+
+</Base>

@@ -1,0 +1,37 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Funkciók">
+  <p class="alcim">Amit a v3 tud – és ami még úton van.</p>
+
+  <h2>Élő és működő</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>Percenkénti gyűjtés</b> a BKK három GTFS-RT feedjéből (TripUpdates, VehiclePositions, Alerts), kétszintű deduplikációval, 3 óra nyers retencióval.</li>
+      <li><b>Késésszámítás</b> a v2 módszerével: becsült − menetrendi indulás; a BKK nem küldi a delay mezőt, a menetrendi horgonyt a realcity kiterjesztésből és a statikus GTFS-ből (napi artifact, 99%+ feloldás) vesszük.</li>
+      <li><b>Perc / óra / nap aggregálás</b> D1-ben, kötegelt írással (a free tier napi íráskvótájának ~30%-án).</li>
+      <li><b>Üzemidő-bizonyítás</b>: percenkénti heartbeat, ezredmásodperc-pontosan – lásd az <a href="/adatminoseg/">Adatminőség</a> oldalt.</li>
+      <li><b>9 oldal</b>: áttekintő, vonal, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, funkciók.</li>
+    </ul>
+  </div>
+
+  <h2>Úton (fázis 5)</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>AI-asszisztens</b> (Groq, per-IP napi limittel) – a v2 chatjének portja.</li>
+      <li><b>Napi digest + ntfy push</b> – reggeli összefoglaló a legkésőbb lévő viszonylatokról.</li>
+      <li><b>Riasztás-tábla</b> – a feedbeli alertek strukturált naplózása (most csak a legutóbbi NEW percből látszanak).</li>
+      <li><b>API-egészség probe</b> (BKK/Groq/ntfy státusz).</li>
+    </ul>
+  </div>
+
+  <h2>Infrastruktúra</h2>
+  <div class="kartya">
+    <ul>
+      <li>Minden a Cloudflare <b>free tieren</b>: Workers (1 cron-multiplexer), D1, KV, Static Assets – <b>fizetési mód nélkül</b>, a havi költség fizikailag $0.</li>
+      <li>A statikus GTFS artifacteket a GitLab CI építi éjjel (napi szűrés: 284 ezer → ~40 ezer járat, 5,6 MB bináris), tárolás META KV-ben, 7 napos TTL.</li>
+      <li>A decoder CPU-guarddal szeletel: a 10 ms-os free tier limitet nem lépi át, a maradék parse a következő perces invocationben folytatódik.</li>
+    </ul>
+  </div>
+</Base>

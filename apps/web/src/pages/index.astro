@@ -1,53 +1,80 @@
 ---
-// Átmeneti kezdőlap (fázis 4-ig): a gyűjtő státusza élőben, a teljes UI érkezik.
 import Base from '../layouts/Base.astro';
 ---
 
-<Base title="Késésfigyelő v3" description="Budapesti közösségi közlekedés késésfigyelője – percenkénti BKK GTFS-RT gyűjtés a Cloudflare free tieren.">
-  <p class="alcim">
-    Percenként gyűjtjük a BKK valós idejű adatait. A teljes 9 oldalas felület (áttekintő, vonal, térkép,
-    elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, funkciók) a fázis 4-ben érkezik –
-    addig az élő adatok az alábbi végpontokban érhetők el.
-  </p>
+<Base title="Áttekintő">
+  <p class="alcim">Percenkénti gyűjtés a teljes budapesti hálózatról – KPI-k, napi alakulás, legkésőbb lévő viszonylatok.</p>
 
   <div class="kartyak">
-    <div class="kartya"><div class="szam" id="perc">…</div><div class="cimke">legutóbbi perc</div></div>
-    <div class="kartya"><div class="szam" id="tu">…</div><div class="cimke">trip update</div></div>
-    <div class="kartya"><div class="szam" id="vp">…</div><div class="cimke">jármű a hálózaton</div></div>
-    <div class="kartya"><div class="szam" id="uptime">…</div><div class="cimke">üzemidő (24 h)</div></div>
+    <div class="kartya"><div class="szam" id="k-med">…</div><div class="cimke">hálózati medián késés</div></div>
+    <div class="kartya"><div class="szam rossz" id="k-rossz">…</div><div class="cimke" id="k-rossz-c">legkésőbb</div></div>
+    <div class="kartya"><div class="szam jo" id="k-jo">…</div><div class="cimke" id="k-jo-c">legpontosabb</div></div>
+    <div class="kartya"><div class="szam" id="k-jarmu">…</div><div class="cimke">jármű a hálózaton</div></div>
+    <div class="kartya"><div class="szam" id="k-uzem">…</div><div class="cimke">üzemidő (24 h)</div></div>
   </div>
 
-  <h2>Legkésőbb lévő vonalak (legutóbbi perc)</h2>
+  <h2>Napi alakulás (órai hálózati medián)</h2>
+  <div class="kartya" style="height:260px"><canvas id="trend"></canvas></div>
+
+  <h2>Legkésőbb lévő viszonylatok <span class="halk" id="perc-cimke"></span></h2>
   <div class="kartya">
     <table>
-      <tr><th>vonal</th><th>medián késés</th><th>minta</th></tr>
-      <tbody id="tabla"><tr><td colspan="3" class="halk">betöltés…</td></tr></tbody>
+      <tr><th>viszonylat</th><th>medián</th><th>átlag</th><th>p90</th><th>≥5 perc</th><th>minta</th></tr>
+      <tbody id="top-tabla"><tr><td colspan="6" class="halk">betöltés…</td></tr></tbody>
     </table>
   </div>
 
-  <p class="halk tobblet">
-    Gépi végpontok: <a href="/api/status">/api/status</a> · <a href="/api/overview">/api/overview</a> ·
-    <a href="/api/map">/api/map</a> · <a href="/api/quality">/api/quality</a> · <a href="/healthz">/healthz</a>
-  </p>
+  <h2>Riasztások a feedben</h2>
+  <div class="kartya" id="riasztasok"><span class="halk">betöltés…</span></div>
 
   <script>
+    import { loadOverview, loadRoutes, mpPerc, medClass } from '../lib/api';
+    import { Chart, darkOpts, lineDataset } from '../lib/chart';
+
+    let chart: Chart | null = null;
+
     async function frissit() {
-      try {
-        const r = await fetch('/api/overview');
-        const d = await r.json();
-        document.getElementById('perc')!.textContent = d.perc ?? '–';
-        document.getElementById('tu')!.textContent = d.legutobbi_perc ? String(d.kpis?.jaratok_szama ?? '–') : '–';
-        document.getElementById('vp')!.textContent = d.kpis?.jarmuvek ?? '–';
-        document.getElementById('uptime')!.textContent = d.uptime != null ? d.uptime + '%' : '–';
-        const tb = document.getElementById('tabla')!;
-        tb.innerHTML = (d.top_kesettek ?? []).slice(0, 10).map((l: { route: string; med: number; n: number }) =>
-          `<tr><td>${l.route}</td><td class="${l.med >= 300 ? 'rossz' : l.med >= 60 ? 'kozepes' : ''}">${l.med} mp</td><td>${l.n} jármű</td></tr>`
-        ).join('') || '<tr><td colspan="3" class="halk">nincs adat</td></tr>';
-      } catch {
-        document.getElementById('tabla')!.innerHTML = '<tr><td colspan="3" class="halk">az API pillanatnyilag nem érhető el</td></tr>';
+      const [d, routes] = await Promise.all([loadOverview(), loadRoutes()]);
+      const nev = (id: string) => routes[id]?.short ?? id;
+
+      document.getElementById('k-med')!.textContent = d.kpis.halozati_med != null ? mpPerc(d.kpis.halozati_med) : '–';
+      document.getElementById('k-rossz')!.textContent = d.kpis.legrosszabb ? mpPerc(d.kpis.legrosszabb.med) : '–';
+      document.getElementById('k-rossz-c')!.textContent = d.kpis.legrosszabb ? `legkésőbb: ${nev(d.kpis.legrosszabb.route)}` : 'legkésőbb';
+      document.getElementById('k-jo')!.textContent = d.kpis.legjobb ? mpPerc(d.kpis.legjobb.med) : '–';
+      document.getElementById('k-jo-c')!.textContent = d.kpis.legjobb ? `legpontosabb: ${nev(d.kpis.legjobb.route)}` : 'legpontosabb';
+      document.getElementById('k-jarmu')!.textContent = String(d.kpis.jarmuvek);
+      document.getElementById('k-uzem')!.textContent = d.uptime != null ? `${d.uptime}%` : '–';
+      document.getElementById('perc-cimke')!.textContent = d.perc ? `(${d.perc} UTC)` : '';
+
+      const tb = document.getElementById('top-tabla')!;
+      tb.innerHTML = d.top_kesettek.map((l) =>
+        `<tr><td><a href="/vonal/?r=${l.route}">${nev(l.route)}</a></td>` +
+        `<td class="${medClass(l.med)}">${mpPerc(l.med)}</td><td>${mpPerc(l.avg)}</td>` +
+        `<td>${mpPerc(l.p90)}</td><td>${l.late} db</td><td class="halk">${l.n} jármű</td></tr>`
+      ).join('');
+
+      const ri = document.getElementById('riasztasok')!;
+      ri.innerHTML = d.riasztasok.length > 0
+        ? '<ul>' + d.riasztasok.map((a) => `<li>${a.h} <span class="halk">(${(a.r ?? []).map(nev).join(', ')})</span></li>`).join('') + '</ul>'
+        : '<span class="halk">nincs aktív riasztás</span>';
+
+      const labels = d.trend.map((t) => t.ora.slice(5));
+      const adat = d.trend.map((t) => t.med);
+      if (chart) {
+        chart.data.labels = labels;
+        chart.data.datasets[0].data = adat;
+        chart.update('none');
+      } else {
+        chart = new Chart(document.getElementById('trend') as HTMLCanvasElement, {
+          type: 'line',
+          data: { labels, datasets: [{ ...lineDataset('medián', '#58a6ff', true), data: adat }] },
+          options: { ...darkOpts, scales: { ...darkOpts.scales, y: { ...darkOpts.scales.y, title: { display: true, text: 'mp', color: '#8b949e' } } } },
+        });
       }
     }
-    frissit();
-    setInterval(frissit, 30000);
+    frissit().catch(() => {
+      document.getElementById('top-tabla')!.innerHTML = '<tr><td colspan="6" class="halk">az API nem érhető el</td></tr>';
+    });
+    setInterval(() => frissit().catch(() => {}), 60000);
   </script>
 </Base>

@@ -1,0 +1,48 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Térkép">
+  <p class="alcim">Élő járműpozíciók a legfrissebb percből (frissül 30 mp-ként). A szürke pont olyan jármű, amelyikhez a feed nem adott viszonylatot (depó/parkoló).</p>
+
+  <p class="halk" id="allapot">betöltés…</p>
+  <div id="terkep"></div>
+  <p class="halk tobblet">Tégla: a pontok a GTFS-RT VehiclePositions feed alapján, a kérdéses perc <code>latest:vp</code> KV-állapotából.</p>
+
+  <style is:global>
+    /* Sötét térkép kulcs nélkül: OSM csempék színskálájának invertálása
+       (a Leaflet runtime hozza létre az elemeket – globális stílus kell) */
+    .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9); }
+  </style>
+  <script>
+    import L from 'leaflet';
+    import 'leaflet/dist/leaflet.css';
+    import { loadMap } from '../lib/mapdata';
+
+    const map = L.map('terkep', { center: [47.4979, 19.0402], zoom: 12 });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom: 19,
+    }).addTo(map);
+
+    let reteg = L.layerGroup().addTo(map);
+
+    async function frissit() {
+      const { perc, vehicles, routes } = await loadMap();
+      document.getElementById('allapot')!.textContent = perc
+        ? `legutóbbi perc: ${perc} UTC · ${vehicles.length} jármű`
+        : 'nincs élő pozíció (a gyűjtő percekenként frissíti)';
+      reteg.clearLayers();
+      for (const v of vehicles) {
+        const info = routes[v.route];
+        const szin = v.route && info?.color ? `#${info.color}` : '#6e7681';
+        L.circleMarker([v.lat, v.lon], {
+          radius: 5, color: szin, fillColor: szin, fillOpacity: 0.85, weight: 1,
+        }).bindTooltip(`${info?.short ?? v.route ?? 'ismeretlen'} <span style="opacity:.7">(${v.vid})</span>`).addTo(reteg);
+      }
+    }
+    frissit().catch(() => {
+      document.getElementById('allapot')!.textContent = 'betöltési hiba';
+    });
+    setInterval(() => frissit().catch(() => {}), 30000);
+  </script>
+</Base>

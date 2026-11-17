@@ -1,0 +1,90 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Vonal részletesen">
+  <p class="alcim">Viszonylatonkénti órai késés, megállónkénti halmozódás és többnapos nézet.</p>
+
+  <p><select id="valaszto" class="gomb"><option value="">viszonylat betöltése…</option></select>
+     <span class="halk" id="vonal-nev"></span></p>
+
+  <h2>Óránkénti késés (legutóbbi napok)</h2>
+  <div class="kartya" style="height:260px"><canvas id="oras"></canvas></div>
+
+  <h2>Megállónkénti halmozódás (legutóbbi óra top megállói)</h2>
+  <div class="kartya">
+    <table>
+      <tr><th>megálló</th><th>összesített késés</th><th>megfigyelés</th></tr>
+      <tbody id="stop-tabla"><tr><td colspan="3" class="halk">válassz viszonylatot</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>Napi bontás</h2>
+  <div class="kartya">
+    <table>
+      <tr><th>nap</th><th>medián</th><th>átlag</th><th>p90</th><th>≥5 perc</th><th>statikus feloldás</th></tr>
+      <tbody id="nap-tabla"><tr><td colspan="6" class="halk">—</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    import { loadRoutes, loadLine, mpPerc, medClass } from '../lib/api';
+    import { Chart, darkOpts, lineDataset } from '../lib/chart';
+
+    const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
+    let chart: Chart | null = null;
+
+    async function init() {
+      const routes = await loadRoutes();
+      const ids = Object.keys(routes).sort((a, b) => (routes[a].short || a).localeCompare(routes[b].short || b, 'hu'));
+      valaszto.innerHTML = ids.map((id) => `<option value="${id}">${routes[id].short || id} – ${routes[id].long || ''}</option>`).join('');
+      const keresett = new URLSearchParams(location.search).get('r');
+      valaszto.value = keresett && routes[keresett] ? keresett : (ids.find((id) => routes[id].type === 1) ?? ids[0]);
+      await mutat();
+    }
+
+    async function mutat() {
+      const route = valaszto.value;
+      if (!route) return;
+      const routes = await loadRoutes();
+      document.getElementById('vonal-nev')!.textContent = routes[route]?.long ?? '';
+      const { hours, days } = await loadLine(route);
+
+      // óránkénti: az utolsó rendelkezésre álló nap(ok)
+      const napok = [...new Set(hours.map((h) => h.day))].sort().slice(-3);
+      const labels = hours.filter((h) => h.day === napok[napok.length - 1]).map((h) => `${String(h.hour).padStart(2, '0')}`);
+      const szinek = ['#58a6ff', '#d29922', '#3fb950'];
+      const datasets = napok.map((nap, i) => ({
+        ...lineDataset(nap, szinek[i % szinek.length]),
+        data: hours.filter((h) => h.day === nap).map((h) => h.med),
+      }));
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById('oras') as HTMLCanvasElement, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { ...darkOpts, plugins: { ...darkOpts.plugins, legend: { display: true, labels: { color: '#8b949e' } } } },
+      });
+
+      // top megállók a legutolsó órából, amiből van adat
+      const utolsoOra = hours.find((h) => h.stops.length > 0);
+      document.getElementById('stop-tabla')!.innerHTML = utolsoOra
+        ? utolsoOra.stops.slice(0, 15).map((s) =>
+            `<tr><td>${s.name ?? s.stop}</td><td>${mpPerc(Math.round(s.sum / Math.max(1, s.n)))} <span class="halk">(Σ ${mpPerc(s.sum)})</span></td><td class="halk">${s.n} db</td></tr>`
+          ).join('')
+        : '<tr><td colspan="3" class="halk">ehhez az órához nincs megálló-szintű megfigyelés</td></tr>';
+
+      document.getElementById('nap-tabla')!.innerHTML = days.slice(0, 14).map((d) =>
+        `<tr><td>${d.day}</td><td class="${medClass(d.med)}">${mpPerc(d.med)}</td><td>${mpPerc(d.avg)}</td>` +
+        `<td>${mpPerc(d.p90)}</td><td>${d.late} db</td><td class="halk">${d.res_n}/${d.n}</td></tr>`
+      ).join('') || '<tr><td colspan="6" class="halk">még nincs kész napi levezetés</td></tr>';
+    }
+
+    valaszto.addEventListener('change', () => {
+      history.replaceState(null, '', `?r=${valaszto.value}`);
+      mutat().catch(() => {});
+    });
+    init().catch(() => {
+      document.getElementById('stop-tabla')!.innerHTML = '<tr><td colspan="3" class="halk">betöltési hiba</td></tr>';
+    });
+  </script>
+</Base>

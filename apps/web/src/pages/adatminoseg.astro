@@ -1,0 +1,53 @@
+---
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Adatminőség">
+  <p class="alcim">Üzemidő-bizonyítás, feed-egészség és a statikus feloldás aránya óránként.</p>
+
+  <h2>Üzemidő (utolsó 1440 perc)</h2>
+  <div class="kartyak">
+    <div class="kartya"><div class="szam" id="q-uzem">…</div><div class="cimke">sikeres perc aránya</div></div>
+    <div class="kartya"><div class="szam" id="q-elso">…</div><div class="cimke">első perc</div></div>
+    <div class="kartya"><div class="szam" id="q-utolso">…</div><div class="cimke">utolsó perc</div></div>
+  </div>
+
+  <h2>Feed-állapot (utolsó 24 óra)</h2>
+  <div class="kartya" id="q-fetch"><span class="halk">betöltés…</span></div>
+
+  <h2>Statikus feloldás óránként</h2>
+  <div class="kartya">
+    <table>
+      <tr><th>óra</th><th>pending járat</th><th>feloldva</th><th>arány</th></tr>
+      <tbody id="q-resolve"><tr><td colspan="4" class="halk">betöltés…</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    interface Quality {
+      uzemido_24h: { n: number; ok: number; elso: string; utolso: string } | null;
+      fetch_24h: Array<{ result: string; n: number }>;
+      feloldas: Array<{ ora: string; total: number; resolved: number; arany: number }>;
+    }
+
+    async function frissit() {
+      const r = await fetch('/api/quality');
+      if (!r.ok) throw new Error('hiba');
+      const d = (await r.json()) as Quality;
+      const u = d.uzemido_24h;
+      document.getElementById('q-uzem')!.textContent = u && u.n > 0 ? `${Math.round((u.ok / u.n) * 100)}% (${u.ok}/${u.n})` : '–';
+      document.getElementById('q-elso')!.textContent = u?.elso ?? '–';
+      document.getElementById('q-utolso')!.textContent = u?.utolso ?? '–';
+      document.getElementById('q-fetch')!.innerHTML = (d.fetch_24h ?? [])
+        .map((f) => `<div>${f.result}: <b>${f.n}</b> lekérdezés</div>`).join('') || '<span class="halk">nincs adat</span>';
+      document.getElementById('q-resolve')!.innerHTML = (d.feloldas ?? []).slice().reverse().map((f) =>
+        `<tr><td>${f.ora}</td><td>${f.total}</td><td>${f.resolved}</td>` +
+        `<td class="${f.arany >= 90 ? 'jo' : f.arany >= 50 ? 'kozepes' : 'rossz'}">${f.arany}%</td></tr>`
+      ).join('') || '<tr><td colspan="4" class="halk">még nincs órai levezetés</td></tr>';
+    }
+    frissit().catch(() => {
+      document.getElementById('q-fetch')!.innerHTML = '<span class="halk">az API nem érhető el</span>';
+    });
+    setInterval(() => frissit().catch(() => {}), 60000);
+  </script>
+</Base>

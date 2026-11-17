@@ -89,15 +89,18 @@ async function loadRoutes(env: Env): Promise<Record<string, { short: string; lon
   const cached = await env.META.get('static:routes');
   if (cached) {
     try {
-      return JSON.parse(cached);
+      const parsed = JSON.parse(cached);
+      return parsed.routes ?? parsed; // a fájl {"order":[...],"routes":{...}} csomagolású lehet
     } catch {
       // sérült cache – újratöltjük
     }
   }
   const raw = await env.META.get('routes.json');
   if (!raw) return null;
-  await env.META.put('static:routes', raw, { expirationTtl: 24 * 3600 });
-  return JSON.parse(raw);
+  const parsed = JSON.parse(raw);
+  const flat = parsed.routes ?? parsed;
+  await env.META.put('static:routes', JSON.stringify(flat), { expirationTtl: 24 * 3600 });
+  return flat;
 }
 
 async function apiRoutes(env: Env): Promise<Response> {

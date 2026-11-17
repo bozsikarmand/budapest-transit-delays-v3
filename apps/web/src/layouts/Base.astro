@@ -3,8 +3,10 @@
 interface Props {
   title: string;
   description?: string;
+  /** MDX oldalakhoz: a slotot .mdx stílusú tördelésbe csomagolja. */
+  prose?: boolean;
 }
-const { title, description = 'Budapesti közösségi közlekedés késésfigyelője – percenként friss adatok a BKK GTFS-RT feedjeiből, a Cloudflare free tieren.' } = Astro.props;
+const { title, description = 'Budapesti közösségi közlekedés késésfigyelője – percenként friss adatok a BKK GTFS-RT feedjeiből, a Cloudflare free tieren.', prose = false } = Astro.props;
 
 const NAV = [
   { href: '/', label: 'Áttekintő', icon: '⌂' },
@@ -153,7 +155,7 @@ const isActive = (href: string): boolean =>
   </aside>
   <main>
     <h1>{title}</h1>
-    <slot />
+    {prose ? <div class="mdx"><slot /></div> : <slot />}
   </main>
 </body>
 </html>
