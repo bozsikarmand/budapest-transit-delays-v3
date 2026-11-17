@@ -24,8 +24,18 @@ async function cached(env: Env, key: string, ttlSec: number, produce: () => Prom
   if (hit) {
     return new Response(hit, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'hit' } });
   }
-  const body = JSON.stringify(await produce());
-  await env.META.put(`apicache:${key}`, body, { expirationTtl: ttlSec });
+  let body: string;
+  try {
+    body = JSON.stringify(await produce());
+    // KV TTL-minimum 60 s – a kisebb értékeket felhúzzuk
+    await env.META.put(`apicache:${key}`, body, { expirationTtl: Math.max(60, ttlSec) });
+  } catch (e) {
+    // legyen LÁTHATÓ hiba, ne 1101-es rejtély – a kulcs/üzenet SOSEM tartalmaz titkot
+    return Response.json(
+      { error: `API belső hiba: ${e instanceof Error ? e.message : 'ismeretlen'}`, cacheKey: key },
+      { status: 500 },
+    );
+  }
   return new Response(body, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'miss' } });
 }
 

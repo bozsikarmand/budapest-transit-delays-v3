@@ -10,11 +10,14 @@ a napi szűrés ~10-15 MB-ra húzza a binárist):
   stops.json     – stop_id → {name, lat, lon}        (a frontendnek + resolvernek)
   routes.json    – route_id → {short, long, type, color}
 
-A bináris formátum (little-endian):
-  fejléc: magic(4) 'KFG1', verzió(u8), trip_count(u32), stops_count(u32),
-          index_off(u32), data_off(u32)
+A bináris formátum (little-endian), KFG2 – hash-bucket indexszel:
+  fejléc: magic(4) 'KFG2', verzió(u8)=2, trip_count(u32), stops_count(u32),
+          index_off(u32), data_off(u32), bucket_off(u32)
   index:  trip_count × { id_len(u8), id(bytes), route_idx(u16), n_stops(u16), data_off(u32) }
+          – (djb2(id) & 0xFFFF, id) szerint rendezve
   data:   n_stops × { dep_secs(u32), stop_seq(u16) }   (rendezve stop_seq szerint)
+  bucket: 65537 × u32 – byte-offset az index-sávban (bucket[h] → első bejegyzés
+          hash h-val; a 65536. a sáv vége). Keresés: O(bucket-méret).
 
 A késésfeloldáshoz a trip start_date kell még (a feedből jön); a dep_secs
 a szolgáltatási nap éjféljéhez relatív.
@@ -55,6 +58,16 @@ def read_csv(z: zipfile.ZipFile, name: str):
 def hhmmss_to_secs(s: str) -> int:
     h, m, sec = (int(x) for x in s.strip().split(':'))
     return h * 3600 + m * 60 + sec
+
+
+def djb2(bs: bytes) -> int:
+    h = 5381
+    for b in bs:
+        h = ((h << 5) + h + b) & 0xFFFFFFFF
+    return h
+
+
+BUCKET_N = 65536
 
 
 def active_service_ids(z: zipfile.ZipFile, day: date) -> set[str]:
@@ -161,7 +174,8 @@ def main() -> None:
                 continue
             by_trip.setdefault(tid, []).append((seq, secs))
 
-    # bináris összeállítás
+    # bináris összeállítás: (djb2(id)&0xFFFF, id) szerint rendezett index
+    # + 65537 u32 byte-offset bucket (O(1) hash-ugrás, rövid bucket-scan)
     index_entries = []
     data = bytearray()
     for tid in sorted(by_trip):
@@ -171,24 +185,41 @@ def main() -> None:
             data += struct.pack('<IH', secs, seq)
         index_entries.append((tid, trip_route[tid], len(entries), off))
 
-    header_size = 4 + 1 + 4 + 4 + 4 + 4
+    ordered = sorted(index_entries, key=lambda e: (djb2(e[0].encode()) & 0xFFFF, e[0]))
+
+    index_blob = bytearray()
+    bucket_offsets: list[int] = [0] * (BUCKET_N + 1)
+    cur_hash = 0
+    for tid, ridx, n, off in ordered:
+        h = djb2(tid.encode()) & 0xFFFF
+        while cur_hash <= h:
+            bucket_offsets[cur_hash] = len(index_blob)
+            cur_hash += 1
+        tb = tid.encode()
+        index_blob += struct.pack('<B', len(tb)) + tb
+        index_blob += struct.pack('<HHI', ridx, n, off)
+    while cur_hash <= BUCKET_N:
+        bucket_offsets[cur_hash] = len(index_blob)
+        cur_hash += 1
+
+    header_size = 4 + 1 + 4 + 4 + 4 + 4 + 4
     index_off = header_size
-    index_len = sum(1 + len(tid.encode()) + 2 + 2 + 4 for tid, _, _, _ in index_entries)
-    data_off = index_off + index_len
+    data_off = index_off + len(index_blob)
+    bucket_off = data_off + len(data)
 
     blob = bytearray()
-    blob += b'KFG1'
-    blob += struct.pack('<B', 1)
-    blob += struct.pack('<I', len(index_entries))
+    blob += b'KFG2'
+    blob += struct.pack('<B', 2)
+    blob += struct.pack('<I', len(ordered))
     blob += struct.pack('<I', len(stops_json))
     blob += struct.pack('<I', index_off)
     blob += struct.pack('<I', data_off)
+    blob += struct.pack('<I', bucket_off)
     assert len(blob) == index_off
-    for tid, ridx, n, off in index_entries:
-        tb = tid.encode()
-        blob += struct.pack('<B', len(tb)) + tb
-        blob += struct.pack('<HHI', ridx, n, off)
+    blob += index_blob
     blob += data
+    for bo in bucket_offsets:
+        blob += struct.pack('<I', bo)
 
     bin_name = f'stop_times_{ymd}.bin'
     (out_dir / bin_name).write_bytes(bytes(blob))

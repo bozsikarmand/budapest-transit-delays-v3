@@ -19,7 +19,7 @@ import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
 import { decodeFeed } from './gtfsrt';
 import { completePending, callbacksFor, DECODE_GUARD_MS, savePending } from './parseChain';
-import { budapestMidnightUtc, resolveHour, StaticLookup, type PendEntry } from './resolver';
+import { budapestMidnightUtc, resolveHourWeighted, StaticLookup, type PendEntry } from './resolver';
 
 interface TaskContext {
   env: Env;
@@ -71,6 +71,7 @@ async function getConfig(env: Env, key: string, fallback: string): Promise<strin
 
 async function taskCollect(ctx: TaskContext): Promise<void> {
   const { env, minuteKey, day, minuteIndex } = ctx;
+  const collectStartedAt = Date.now();
 
   // 1) Guard miatt megszakadt parse befejezése (ritka útvonal)
   const completed = await completePending(env, minuteKeyOf(new Date(minuteIndex * 60_000 - 60_000)));
@@ -100,13 +101,60 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
     }
   }
 
-  // 3) Órai megálló-gyűjtő (perces kulcs, az órai feladat olvasztja)
+  // 3) Perces digesztek az órai levezetéshez (a rollups sosem parse-ol
+  //    percdobozokat – a 10 ms-es CPU-limit miatt a ~2 MB órás JSON nem fér be)
   const hourOf = minuteKey.slice(0, 13); // 'YYYY-MM-DD HH'
+  const percSzam = minuteKey.slice(14);
+  await env.META.put(`linacc:${hourOf}:${percSzam}`, JSON.stringify({ lines: acc.linesCompact() }), {
+    expirationTtl: 48 * 60 * 60,
+  });
   const stopTop = acc.topStopsJson();
   if (Object.keys(stopTop).length > 0) {
-    await env.META.put(`stopacc:${hourOf}:${minuteKey.slice(14)}`, JSON.stringify(stopTop), {
+    await env.META.put(`stopacc:${hourOf}:${percSzam}`, JSON.stringify(stopTop), {
       expirationTtl: 48 * 60 * 60,
     });
+  }
+
+  // 3.5) Perces statikus feloldás: a pending még memóriában van, a keresés
+  // perces (trip,seq) cache-sel ~1–2 ms. Csak ha maradt CPU-keret (guard).
+  try {
+    const lista = acc.pendingList();
+    if (lista.length > 0 && Date.now() - collectStartedAt < 8000) {
+      const byDate = new Map<string, typeof lista>();
+      for (const p of lista) {
+        const arr = byDate.get(p.d ?? '') ?? [];
+        if (p.d) {
+          arr.push(p);
+          byDate.set(p.d, arr);
+        }
+      }
+      const resolved: Record<string, { n: number; sum: number; max: number; late: number }> = {};
+      let failedW = 0;
+      for (const [svcDate, entries] of byDate) {
+        if (Date.now() - collectStartedAt > 8000) break;
+        const artifact = await env.META.get(`stop_times_${svcDate}.bin`, 'arrayBuffer');
+        if (!artifact) continue;
+        const lookup = StaticLookup.parse(artifact);
+        const r = resolveHourWeighted(lookup, entries, budapestMidnightUtc(svcDate));
+        failedW += r.failedW;
+        for (const [route, agg] of Object.entries(r.byRoute)) {
+          let cur = resolved[route];
+          if (!cur) cur = resolved[route] = { n: 0, sum: 0, max: -Infinity, late: 0 };
+          cur.n += agg.n;
+          cur.sum += agg.sum;
+          if (agg.max > cur.max) cur.max = agg.max;
+          cur.late += agg.late;
+        }
+      }
+      const osszN = Object.values(resolved).reduce((s2, a) => s2 + a.n, 0);
+      if (osszN > 0) {
+        await env.META.put(`resacc:${hourOf}:${percSzam}`, JSON.stringify({ routes: resolved, failed: failedW }), {
+          expirationTtl: 48 * 60 * 60,
+        });
+      }
+    }
+  } catch (e) {
+    console.error(`[kfg] perces feloldás hiba (${minuteKey}):`, e);
   }
   if (latestVehicles.length > 0) {
     await env.META.put('latest:vp', JSON.stringify({ minute: minuteKey, vehicles: latestVehicles }), {
@@ -223,107 +271,102 @@ function decodeWithCallbacks(
 // Órai levezetés: az előző óra 60 percdoboza → line_hour
 // ---------------------------------------------------------------------------
 
+interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
+
+/**
+ * Az előző óra levezetése: perces digesztek (linacc/resacc/stopacc) →
+ * line_hour + network_hour. A percdobozokat SZANDÉKOSAN nem olvassa – a
+ * ~2 MB órás JSON a 10 ms-es free-tier CPU-limitbe nem fér bele; a perces
+ * adatot a collect már feldolgozva, kis KV-rekordokban tárolja.
+ */
 async function taskRollups(ctx: TaskContext): Promise<void> {
-  const { env } = ctx;
   const prevHourDate = new Date((ctx.minuteIndex - 5) * 60_000);
   prevHourDate.setUTCMinutes(0, 0, 0);
   prevHourDate.setUTCHours(prevHourDate.getUTCHours() - 1);
-  const day = dayOf(prevHourDate);
-  const hour = prevHourDate.getUTCHours();
-  const fromKey = `${day} ${String(hour).padStart(2, '0')}:00`;
-  const toKey = `${day} ${String(hour).padStart(2, '0')}:59`;
+  await runRollupsFor(ctx.env, dayOf(prevHourDate), prevHourDate.getUTCHours());
+}
 
-  const rows = await env.DB.prepare(
-    `SELECT minute_key, lines_json, pending_json FROM minute_compact
-     WHERE minute_key BETWEEN ? AND ? ORDER BY minute_key`,
-  ).bind(fromKey, toKey).all<{ minute_key: string; lines_json: string; pending_json: string | null }>();
+async function runRollupsFor(env: Env, day: string, hour: number): Promise<void> {
+  const hh = String(hour).padStart(2, '0');
+  const oraPrefix = `${day} ${hh}:`;
 
-  if (!rows.results || rows.results.length === 0) {
-    console.log(`[kfg] rollups: üres óra ${day} ${hour}ó`);
+  const [linKeys, resKeys, stopKeys] = await Promise.all([
+    env.META.list({ prefix: `linacc:${oraPrefix}` }),
+    env.META.list({ prefix: `resacc:${oraPrefix}` }),
+    env.META.list({ prefix: `stopacc:${oraPrefix}` }),
+  ]);
+  if (linKeys.keys.length === 0) {
+    console.log(`[kfg] rollups: üres óra ${day} ${hour}ó (nincs linacc)`);
     return;
   }
 
-  // Vonalanként összeolvasztás (a perces mediánokból órai közelítés)
-  interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
   const byRoute = new Map<string, Agg>();
-  const pends: PendEntry[] = [];
-  for (const row of rows.results) {
-    let parsed: { lines: Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }> };
+  // 1) Perces vonalaggregátumok olvasztása
+  for (const key of linKeys.keys) {
+    const raw = await env.META.get(key.name);
+    if (!raw) continue;
     try {
-      parsed = JSON.parse(row.lines_json);
-    } catch {
-      continue;
-    }
-    if (row.pending_json) {
-      try {
-        pends.push(...(JSON.parse(row.pending_json) as PendEntry[]));
-      } catch {
-        // sérült pending – átugorjuk
-      }
-    }
-    for (const [route, s] of Object.entries(parsed.lines)) {
-      let a = byRoute.get(route);
-      if (!a) {
-        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0 };
-        byRoute.set(route, a);
-      }
-      a.n += s.n;
-      a.sumAvg += s.avg * s.n;
-      a.meds.push(s.med);
-      a.p90 = Math.max(a.p90, s.p90);
-      a.max = Math.max(a.max, s.max);
-      a.late += s.late;
-      a.veh += s.veh;
-    }
-  }
-
-  // Statikus feloldás: a pending járatok késése a napi artifactből (META KV).
-  // Ha ez kihagy (artifact hiány / hiba), az óra az extension-lefedettséggel
-  // marad – a resolve:* META-kulcsokból az adatminőség oldal mutatja.
-  try {
-    const byDate = new Map<string, PendEntry[]>();
-    for (const p of pends) {
-      const arr = byDate.get(p.d) ?? [];
-      arr.push(p);
-      byDate.set(p.d, arr);
-    }
-    for (const [svcDate, list] of byDate) {
-      const artifact = await env.META.get(`stop_times_${svcDate}.bin`, 'arrayBuffer');
-      if (!artifact) {
-        console.warn(`[kfg] resolver: nincs artifact a ${svcDate}-hez (META KV)`);
-        continue;
-      }
-      const t0 = Date.now();
-      const lookup = StaticLookup.parse(artifact);
-      const { delays, failed } = resolveHour(lookup, list, budapestMidnightUtc);
-      for (const d of delays) {
-        let a = byRoute.get(d.route);
+      const { lines } = JSON.parse(raw) as {
+        lines: Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }>;
+      };
+      for (const [route, s] of Object.entries(lines)) {
+        let a = byRoute.get(route);
         if (!a) {
           a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0 };
-          byRoute.set(d.route, a);
+          byRoute.set(route, a);
         }
-        a.n += 1;
-        a.sumAvg += d.delay;
-        a.meds.push(d.delay);
-        a.max = Math.max(a.max, d.delay);
-        if (d.delay >= 300) a.late += 1;
-        a.res += 1;
+        a.n += s.n;
+        a.sumAvg += s.avg * s.n;
+        a.meds.push(s.med);
+        a.p90 = Math.max(a.p90, s.p90);
+        a.max = Math.max(a.max, s.max);
+        a.late += s.late;
+        a.veh += s.veh;
       }
-      console.log(`[kfg] resolver: ${svcDate} – ${list.length - failed}/${list.length} feloldva, parse ${Date.now() - t0} ms`);
-      await env.META.put(
-        `resolve:${day} ${String(hour).padStart(2, '0')}`,
-        JSON.stringify({ total: list.length, resolved: list.length - failed, failed }),
-        { expirationTtl: 40 * 24 * 3600 },
-      );
+    } catch {
+      // sérült linacc – átugorjuk
     }
-  } catch (e) {
-    console.error(`[kfg] resolver hiba (${day} ${hour}ó) – extension-only óra:`, e);
   }
 
-  // Megálló-toplista: az óra 60 perces kulcsának olvasztása
-  // Megálló-toplista: az óra 60 perces kulcsának olvasztása
-  const stopPrefix = `stopacc:${day} ${String(hour).padStart(2, '0')}:`;
-  const stopKeys = await env.META.list({ prefix: stopPrefix });
+  // 2) Perces statikus feloldás olvasztása (route-aggregátumok, súlyozva)
+  let resFailed = 0;
+  let resTotal = 0;
+  for (const key of resKeys.keys) {
+    const raw = await env.META.get(key.name);
+    if (!raw) continue;
+    try {
+      const { routes, failed } = JSON.parse(raw) as {
+        routes: Record<string, { n: number; sum: number; max: number; late: number }>;
+        failed: number;
+      };
+      resFailed += failed ?? 0;
+      for (const [route, agg] of Object.entries(routes)) {
+        resTotal += agg.n;
+        let a = byRoute.get(route);
+        if (!a) {
+          a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0 };
+          byRoute.set(route, a);
+        }
+        a.n += agg.n;
+        a.sumAvg += agg.sum;
+        a.max = Math.max(a.max, agg.max);
+        a.late += agg.late;
+        a.res += agg.n;
+      }
+    } catch {
+      // sérült resacc – átugorjuk
+    }
+  }
+  if (resTotal > 0) {
+    console.log(`[kfg] resolver: ${day} ${hh}ó – ${resTotal} megfigyelés feloldva (failed: ${resFailed})`);
+    await env.META.put(
+      `resolve:${day} ${hh}`,
+      JSON.stringify({ total: resTotal + resFailed, resolved: resTotal, failed: resFailed }),
+      { expirationTtl: 40 * 24 * 3600 },
+    );
+  }
+
+  // 3) Megálló-toplista olvasztása
   const stopsByRoute = new Map<string, Map<string, { sum: number; n: number }>>();
   for (const key of stopKeys.keys) {
     const raw = await env.META.get(key.name);
@@ -348,11 +391,12 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     }
   }
 
-  // Batch írás: vonalanként 1 upsert (≤ ~350 sor/óra).
-  // EZ A LEGFONTOSABB LÉPÉS – előre kerül: ha a CPU-guard miatt később
-  // elszáll az invocation, az órai sorok már bent vannak.
+  // 4) Batch írás: vonalanként 1 upsert, 50-es sub-batch-ekben
   const stmts: D1PreparedStatement[] = [];
+  const haloMeds: number[] = [];
   for (const [route, a] of byRoute) {
+    a.meds.sort((x, y) => x - y);
+    haloMeds.push(a.meds[Math.floor(a.meds.length / 2)] ?? 0);
     const stops = stopsByRoute.get(route);
     const stopsJson = stops
       ? JSON.stringify(
@@ -380,15 +424,12 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
       ),
     );
   }
-  await env.DB.batch(stmts);
+  for (let i = 0; i < stmts.length; i += 50) {
+    await env.DB.batch(stmts.slice(i, i + 50));
+  }
 
-  // Hálózati trend-doboz: 1 sor/óra (a frontend így 24 sort olvas 5,6 ezer helyett)
+  // 5) Hálózati trend-doboz: 1 sor/óra
   try {
-    const haloMeds: number[] = [];
-    for (const a of byRoute.values()) {
-      a.meds.sort((x, y) => x - y);
-      haloMeds.push(a.meds[Math.floor(a.meds.length / 2)] ?? 0);
-    }
     haloMeds.sort((x, y) => x - y);
     const haloMed = haloMeds.length > 0 ? haloMeds[Math.floor(haloMeds.length / 2)] : null;
     const haloLate = [...byRoute.values()].reduce((s, a) => s + a.late, 0);
@@ -404,11 +445,11 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     console.error(`[kfg] network_hour írás hiba (${day} ${hour}ó):`, e);
   }
 
-  // A feldolgozott perces stop-kulcsok törlése
-  for (const key of stopKeys.keys) {
-    await env.META.delete(key.name);
+  // 6) A feldolgozott perces kulcsok törlése
+  for (const k of [...linKeys.keys, ...resKeys.keys, ...stopKeys.keys]) {
+    await env.META.delete(k.name);
   }
-  console.log(`[kfg] rollups kész: ${day} ${hour}ó – ${byRoute.size} vonal, ${rows.results.length} perc`);
+  console.log(`[kfg] rollups kész: ${day} ${hour}ó – ${byRoute.size} vonal, ${linKeys.keys.length} perc`);
 }
 
 // ---------------------------------------------------------------------------

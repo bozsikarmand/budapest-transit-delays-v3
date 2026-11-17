@@ -155,9 +155,22 @@ export class MinuteAccumulator {
     });
   }
 
-  /** Statikus feloldásra váró járatok (fázis 3 oldja fel őket). */
+  /** Statikus feloldásra váró járatok (a collectban azonnal oldjuk fel). */
   pendingJson(): string {
     return JSON.stringify(this.pends);
+  }
+
+  /** A perces pending listája route-tal (perces statikus feloldáshoz). */
+  pendingList(): Array<{ t: string; r: string; d: string; s: number | null; e: number; w: number }> {
+    return this.pends.map((p) => ({ ...p, w: 1 }));
+  }
+
+  /** Vonalankénti perces aggregátum (linacc – az órai levezetéshez). */
+  linesCompact(): Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }> {
+    const parsed = JSON.parse(this.snapshotJson()) as {
+      lines: Record<string, { n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number }>;
+    };
+    return parsed.lines;
   }
 
   get pendingCount(): number {

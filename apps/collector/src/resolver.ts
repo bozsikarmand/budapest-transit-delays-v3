@@ -41,34 +41,44 @@ export function budapestMidnightUtc(yyyymmdd: string): number {
   return Date.UTC(y, m - 1, d) / 1000 - offsetH * 3600;
 }
 
-/** A KFG1 artifact memóriabeli nézete: sorted trip-index, lusta keresés. */
+/** A KFG2 artifact memóriabeli nézete: hash-bucket lookup (~0,3 µs/trip). */
 export class StaticLookup {
   private readonly bytes: Uint8Array;
   private readonly view: DataView;
   private readonly indexOff: number;
   private readonly dataBase: number;
   private readonly count: number;
-  private readonly offsets: Uint32Array; // index-beli trip-bejegyzések pozíciói
+  private readonly bucketOff: number;
+  private readonly legacy: boolean;
+  private readonly offsets: Uint32Array; // csak KFG1-höz
 
   private constructor(buffer: ArrayBuffer) {
     this.bytes = new Uint8Array(buffer);
     this.view = new DataView(buffer);
-    if (this.view.getUint32(0, true) !== 0x3147464b /* 'KFG1' LE */) {
-      throw new Error('Nem KFG1 artifact');
-    }
-    this.count = this.view.getUint32(5, true);
-    this.indexOff = this.view.getUint32(13, true);
-    this.dataBase = this.view.getUint32(17, true);
-
-    // Egyetlen lineáris áthaladás: bejegyzés-pozíciók (string-decode NÉLKÜL –
-    // 40 ezer TextDecoder hívás ~20-30 ms CPU lenne, a lusta bináris keresés
-    // csak ~15 byte-összehasonlítást végez).
-    this.offsets = new Uint32Array(this.count);
-    let pos = this.indexOff;
-    for (let i = 0; i < this.count; i++) {
-      this.offsets[i] = pos;
-      const idLen = this.view.getUint8(pos);
-      pos += 1 + idLen + 8;
+    const magic = this.view.getUint32(0, true);
+    if (magic === 0x3247464b /* 'KFG2' LE */) {
+      this.legacy = false;
+      this.count = this.view.getUint32(5, true);
+      this.indexOff = this.view.getUint32(13, true);
+      this.dataBase = this.view.getUint32(17, true);
+      this.bucketOff = this.view.getUint32(21, true);
+      this.offsets = new Uint32Array(0);
+    } else if (magic === 0x3147464b /* 'KFG1' LE */) {
+      // régi formátum: id-rendezett index + bináris keresés
+      this.legacy = true;
+      this.count = this.view.getUint32(5, true);
+      this.indexOff = this.view.getUint32(13, true);
+      this.dataBase = this.view.getUint32(17, true);
+      this.bucketOff = 0;
+      this.offsets = new Uint32Array(this.count);
+      let pos = this.indexOff;
+      for (let i = 0; i < this.count; i++) {
+        this.offsets[i] = pos;
+        const idLen = this.view.getUint8(pos);
+        pos += 1 + idLen + 8;
+      }
+    } else {
+      throw new Error('Ismeretlen artifact-magic');
     }
   }
 
@@ -80,8 +90,52 @@ export class StaticLookup {
     return this.count;
   }
 
-  /** Byte-szintű bináris keresés a sorted indexen (UTF-8 sorrend = kódpont-sorrend). */
+  private static djb2(needle: Uint8Array): number {
+    let h = 5381;
+    for (let i = 0; i < needle.length; i++) h = ((h << 5) + h + needle[i]) >>> 0;
+    return h;
+  }
+
+  private readEntry(epos: number): { n: number; off: number } | null {
+    const idLen = this.bytes[epos];
+    const meta = epos + 1 + idLen;
+    if (meta + 8 > this.bytes.length) return null;
+    return {
+      n: this.view.getUint16(meta + 2, true),
+      off: this.view.getUint32(meta + 4, true),
+    };
+  }
+
+  /** KFG2: bucket-scan; KFG1: bináris keresés. */
   private findEntry(needle: Uint8Array): { n: number; off: number } | null {
+    if (this.legacy) return this.findEntryLegacy(needle);
+    const h = StaticLookup.djb2(needle) & 0xFFFF;
+    const from = this.view.getUint32(this.bucketOff + h * 4, true);
+    const to = this.view.getUint32(this.bucketOff + (h + 1) * 4, true);
+    let pos = this.indexOff + from;
+    const end = this.indexOff + to;
+    while (pos < end) {
+      const idLen = this.bytes[pos];
+      const idStart = pos + 1;
+      let eq = idLen === needle.length;
+      if (eq) {
+        for (let i = 0; i < idLen; i++) {
+          if (this.bytes[idStart + i] !== needle[i]) {
+            eq = false;
+            break;
+          }
+        }
+      }
+      const meta = idStart + idLen;
+      if (eq) {
+        return { n: this.view.getUint16(meta + 2, true), off: this.view.getUint32(meta + 4, true) };
+      }
+      pos = meta + 8;
+    }
+    return null;
+  }
+
+  private findEntryLegacy(needle: Uint8Array): { n: number; off: number } | null {
     let lo = 0;
     let hi = this.count - 1;
     while (lo <= hi) {
@@ -96,13 +150,7 @@ export class StaticLookup {
         if (cmp !== 0) break;
       }
       if (cmp === 0) cmp = idLen - needle.length;
-      if (cmp === 0) {
-        const meta = idStart + idLen;
-        return {
-          n: this.view.getUint16(meta + 2, true),
-          off: this.view.getUint32(meta + 4, true),
-        };
-      }
+      if (cmp === 0) return this.readEntry(epos);
       if (cmp < 0) lo = mid + 1;
       else hi = mid - 1;
     }
@@ -137,9 +185,44 @@ export class StaticLookup {
 }
 
 /**
- * Egy óra pending bejegyzéseinek feloldása egy artifacttal.
- * Visszaadja a feloldott késéseket és a sikertelen számot.
+ * Súlyozott, dedupolt feloldás: chunk-on belüli (trip, seq) cache-sel.
+ * Visszaadja a VONALANKÉNTI súlyozott aggregált késést (n = megfigyelésszám).
  */
+export function resolveHourWeighted(
+  lookup: StaticLookup,
+  entries: Array<{ t: string; r: string; s: number | null; e: number; w: number }>,
+  midnightSec: number,
+): { byRoute: Record<string, { n: number; sum: number; max: number; late: number }>; failedW: number } {
+  const byRoute: Record<string, { n: number; sum: number; max: number; late: number }> = {};
+  const schedCache = new Map<string, number | null>();
+  let failedW = 0;
+  for (const p of entries) {
+    const cacheKey = `${p.t}|${p.s ?? ''}`;
+    let sched = schedCache.get(cacheKey);
+    if (sched === undefined) {
+      sched = lookup.scheduledSecs(p.t, p.s);
+      schedCache.set(cacheKey, sched);
+    }
+    if (sched === null) {
+      failedW += p.w;
+      continue;
+    }
+    const delay = p.e - (midnightSec + sched);
+    if (delay < -300 || delay > 10_800) {
+      failedW += p.w;
+      continue;
+    }
+    let agg = byRoute[p.r];
+    if (!agg) agg = byRoute[p.r] = { n: 0, sum: 0, max: -Infinity, late: 0 };
+    agg.n += p.w;
+    agg.sum += delay * p.w;
+    if (delay > agg.max) agg.max = delay;
+    if (delay >= 300) agg.late += p.w;
+  }
+  return { byRoute, failedW };
+}
+
+/** A v2 formula szerinti feloldás (tesztekhez, dedup nélküli listához). */
 export function resolveHour(
   lookup: StaticLookup,
   entries: PendEntry[],
