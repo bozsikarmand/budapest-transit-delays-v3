@@ -297,7 +297,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
               MAX(json_extract(je.value, '$.max')) AS max,
               SUM(json_extract(je.value, '$.late')) AS late,
               SUM(json_extract(je.value, '$.veh')) AS veh
-       FROM minute_digests d, json_each(d.lines_json) je
+       FROM minute_digests d, json_each(json_extract(d.lines_json, '$.lines')) je
        WHERE d.minute_key BETWEEN ? AND ?
        GROUP BY je.key`,
     ).bind(fromKey, toKey).all<{

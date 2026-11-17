@@ -192,7 +192,8 @@ async function apiOverviewBody(env: Env): Promise<unknown> {
 }
 
 async function apiLineBody(env: Env, route: string): Promise<unknown> {
-  const [hours, days, stops] = await Promise.all([
+  const today = dayOf(new Date());
+  const [hours, days, stops, minuteRows] = await Promise.all([
     env.DB.prepare(
       `SELECT day, hour, n, avg, med, p90, max, late, veh, res_n, stops_json
        FROM line_hour WHERE route_id = ? ORDER BY day DESC, hour DESC LIMIT 72`,
@@ -202,6 +203,17 @@ async function apiLineBody(env: Env, route: string): Promise<unknown> {
        WHERE route_id = ? ORDER BY day DESC LIMIT 30`,
     ).bind(route).all(),
     loadStops(env),
+    // A mai nap PERCES görbéje (D1-oldali json_extract – olcsó, cache-elt).
+    // FIGYELEM: a számmal kezdődő route-kulcsokhoz idézett path kell ($."0670"),
+    // különben az SQLite tömbindexnek értelmezné.
+    env.DB.prepare(
+      `SELECT minute_key,
+              json_extract(lines_json, '$.lines."' || ? || '".med') AS med,
+              json_extract(lines_json, '$.lines."' || ? || '".n') AS n
+       FROM minute_compact
+       WHERE minute_key >= ?
+       ORDER BY minute_key`,
+    ).bind(route, route, `${today} 00:00`).all<{ minute_key: string; med: number | null; n: number | null }>(),
   ]);
 
   const hoursArr = ((hours.results ?? []) as Array<Record<string, unknown>>).map((h) => {
@@ -220,7 +232,12 @@ async function apiLineBody(env: Env, route: string): Promise<unknown> {
     return { ...rest, stops: stopList };
   });
 
-  return { route, hours: hoursArr, days: days.results ?? [] };
+  const minutes = (minuteRows.results ?? []).map((r) => ({
+    t: r.minute_key.slice(11),
+    med: r.n ? r.med : null, // n=0 → nincs valós megfigyelés ezen a percben
+  }));
+
+  return { route, hours: hoursArr, days: days.results ?? [], minutes };
 }
 
 async function apiMapBody(env: Env): Promise<unknown> {

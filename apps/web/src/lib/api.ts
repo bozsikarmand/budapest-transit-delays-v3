@@ -87,7 +87,7 @@ export interface LineDay {
   res_n: number;
 }
 
-export async function loadLine(route: string): Promise<{ hours: LineHour[]; days: LineDay[] }> {
+export async function loadLine(route: string): Promise<{ hours: LineHour[]; days: LineDay[]; minutes: Array<{ t: string; med: number | null }> }> {
   const r = await fetch(`/api/line/${encodeURIComponent(route)}`);
   if (!r.ok) throw new Error('line hiba');
   return r.json();

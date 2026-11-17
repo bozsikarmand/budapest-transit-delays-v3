@@ -8,6 +8,9 @@ import Base from '../layouts/Base.astro';
   <p><select id="valaszto" class="gomb"><option value="">viszonylat betöltése…</option></select>
      <span class="halk" id="vonal-nev"></span></p>
 
+  <h2>Ma (perces, élő)</h2>
+  <div class="kartya" style="height:220px"><canvas id="perces"></canvas></div>
+
   <h2>Óránkénti késés (legutóbbi napok)</h2>
   <div class="kartya" style="height:260px"><canvas id="oras"></canvas></div>
 
@@ -33,6 +36,7 @@ import Base from '../layouts/Base.astro';
 
     const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
     let chart: Chart | null = null;
+    let percesChart: Chart | null = null;
 
     async function init() {
       const routes = await loadRoutes();
@@ -48,7 +52,17 @@ import Base from '../layouts/Base.astro';
       if (!route) return;
       const routes = await loadRoutes();
       document.getElementById('vonal-nev')!.textContent = routes[route]?.long ?? '';
-      const { hours, days } = await loadLine(route);
+      const { hours, days, minutes } = await loadLine(route);
+
+      // Ma (perces, élő) – az aktuális percig
+      const pLabels = minutes.map((m) => m.t);
+      const pData = minutes.map((m) => m.med);
+      if (percesChart) percesChart.destroy();
+      percesChart = new Chart(document.getElementById('perces') as HTMLCanvasElement, {
+        type: 'line',
+        data: { labels: pLabels, datasets: [{ ...lineDataset('perces medián', '#e6edf3', true), data: pData, spanGaps: false, borderWidth: 1.5 }] },
+        options: { ...darkOpts, scales: { ...darkOpts.scales, x: { ...darkOpts.scales.x, ticks: { color: '#8b949e', maxTicksLimit: 16 } } } },
+      });
 
       // óránkénti: az utolsó rendelkezésre álló nap(ok)
       const napok = [...new Set(hours.map((h) => h.day))].sort().slice(-3);
