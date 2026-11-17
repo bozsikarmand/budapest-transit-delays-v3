@@ -13,22 +13,26 @@ import { apiAi, apiAlertsBody } from './ai';
 import { loadStops, loadRoutes } from './staticData';
 
 /**
- * Válasz-cache 60 mp-re META KV-ben.
+ * Válasz-cache a Workers Cache API-jával (ingyenes, KV-írások nélkül!).
  *
  * A nyilvános UI 30–60 mp-enként pollolja az API-kat; cache nélkül egyetlen
  * folyamatosan nyitott lap is átlépné a D1 5M sor/nap olvasási capjét.
- * A cache-gyakoriság független a nézettségtől: max 1440 D1-lekérdezés/nap/API.
+ * FIGYELEM: a KV free tier mindössze 1000 ÍRÁS/nap – ide NEM való.
  */
-async function cached(env: Env, key: string, ttlSec: number, produce: () => Promise<unknown>): Promise<Response> {
-  const hit = await env.META.get(`apicache:${key}`);
+async function cached(request: Request, env: Env, key: string, ttlSec: number, produce: () => Promise<unknown>): Promise<Response> {
+  const cache = caches.default;
+  const cacheUrl = new URL(request.url);
+  cacheUrl.pathname = `/__cache/${key}`;
+  const cacheKey = new Request(cacheUrl.toString(), { method: 'GET' });
+  const hit = await cache.match(cacheKey);
   if (hit) {
-    return new Response(hit, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'hit' } });
+    const res = new Response(hit.body, hit);
+    res.headers.set('x-kfg-cache', 'hit');
+    return res;
   }
   let body: string;
   try {
     body = JSON.stringify(await produce());
-    // KV TTL-minimum 60 s – a kisebb értékeket felhúzzuk
-    await env.META.put(`apicache:${key}`, body, { expirationTtl: Math.max(60, ttlSec) });
   } catch (e) {
     // legyen LÁTHATÓ hiba, ne 1101-es rejtély – a kulcs/üzenet SOSEM tartalmaz titkot
     return Response.json(
@@ -36,7 +40,15 @@ async function cached(env: Env, key: string, ttlSec: number, produce: () => Prom
       { status: 500 },
     );
   }
-  return new Response(body, { headers: { 'content-type': 'application/json', 'x-kfg-cache': 'miss' } });
+  const res = new Response(body, {
+    headers: {
+      'content-type': 'application/json',
+      'x-kfg-cache': 'miss',
+      'cache-control': `public, max-age=${Math.max(30, ttlSec)}`,
+    },
+  });
+  await cache.put(cacheKey, res.clone());
+  return res;
 }
 
 export default {
@@ -62,26 +74,26 @@ export default {
       return apiStatus(env);
     }
     if (path === '/api/overview') {
-      return cached(env, 'overview', 60, () => apiOverviewBody(env));
+      return cached(request, env, 'overview', 60, () => apiOverviewBody(env));
     }
     if (path === '/api/alerts') {
-      return cached(env, 'alerts', 120, () => apiAlertsBody(env));
+      return cached(request, env, 'alerts', 120, () => apiAlertsBody(env));
     }
     if (path === '/api/map') {
-      return cached(env, 'map', 30, () => apiMapBody(env));
+      return cached(request, env, 'map', 30, () => apiMapBody(env));
     }
     if (path === '/api/routes') {
-      return cached(env, 'routes', 3600, () => apiRoutesBody(env));
+      return cached(request, env, 'routes', 3600, () => apiRoutesBody(env));
     }
     if (path === '/api/quality') {
-      return cached(env, 'quality', 60, () => apiQualityBody(env));
+      return cached(request, env, 'quality', 60, () => apiQualityBody(env));
     }
     if (path.startsWith('/api/line/')) {
       const route = decodeURIComponent(path.slice('/api/line/'.length));
       if (!/^[A-Za-z0-9_-]{1,20}$/.test(route)) {
         return Response.json({ error: 'Érvénytelen route_id' }, { status: 400 });
       }
-      return cached(env, `line:${route}`, 300, () => apiLineBody(env, route));
+      return cached(request, env, `line:${route}`, 300, () => apiLineBody(env, route));
     }
     if (path === '/api/ai' && request.method === 'POST') {
       return apiAi(request, env);
@@ -129,18 +141,10 @@ async function apiOverviewBody(env: Env): Promise<unknown> {
       `SELECT day, hour, med, late, n, veh FROM network_hour
        WHERE (day = ? AND hour <= ?) OR (day = ? AND hour > ?) ORDER BY day, hour`,
     ).bind(today, now.getUTCHours(), tegnap, tegnapDt.getUTCHours()).all(),
-    env.META.get(`uptime:${today}`),
+    env.DB.prepare(`SELECT n, ok FROM uptime_day WHERE day = ?`).bind(today).first<{ n: number; ok: number }>(),
   ]);
 
-  let uptime: number | null = null;
-  if (uptimeRaw) {
-    try {
-      const u = JSON.parse(uptimeRaw) as { n: number; ok: number };
-      uptime = u.n > 0 ? Math.round((u.ok / u.n) * 100) : null;
-    } catch {
-      uptime = null;
-    }
-  }
+  const uptime = uptimeRaw && uptimeRaw.n > 0 ? Math.round((uptimeRaw.ok / uptimeRaw.n) * 100) : null;
 
   const trendArr = ((hours.results ?? []) as Array<{ day: string; hour: number; med: number | null; late: number; n: number; veh: number }>).map((r) => ({
     ora: `${r.day} ${String(r.hour).padStart(2, '0')}`,
@@ -221,16 +225,19 @@ async function apiLineBody(env: Env, route: string): Promise<unknown> {
 
 async function apiMapBody(env: Env): Promise<unknown> {
   const [latest, stops] = await Promise.all([
-    env.META.get('latest:vp'),
+    env.DB.prepare(
+      `SELECT minute_key, vehicles_json FROM minute_digests
+       WHERE vehicles_json IS NOT NULL ORDER BY minute_key DESC LIMIT 1`,
+    ).first<{ minute_key: string; vehicles_json: string }>(),
     loadStops(env),
   ]);
   let vehicles: unknown[] = [];
   let perc: string | null = null;
   if (latest) {
     try {
-      const parsed = JSON.parse(latest) as { minute: string; vehicles: Array<{ route: string; lat: number; lon: number; vid: string }> };
-      perc = parsed.minute;
-      vehicles = parsed.vehicles.filter((v) => v.lat !== 0 && v.lon !== 0);
+      perc = latest.minute_key;
+      vehicles = (JSON.parse(latest.vehicles_json) as Array<{ route: string; lat: number; lon: number; vid: string }>)
+        .filter((v) => v.lat !== 0 && v.lon !== 0);
     } catch {
       // sérült – üres
     }
@@ -239,7 +246,10 @@ async function apiMapBody(env: Env): Promise<unknown> {
 }
 
 async function apiQualityBody(env: Env): Promise<unknown> {
-  const [hb24, fetches, resolveKeys, probes] = await Promise.all([
+  const ma = dayOf(new Date());
+  const tegnapDt = new Date(Date.now() - 24 * 3600 * 1000);
+  const tegnap = dayOf(tegnapDt);
+  const [hb24, fetches, resolveRows, probes] = await Promise.all([
     env.DB.prepare(
       `SELECT count(*) AS n, sum(ok) AS ok, min(minute_key) AS elso, max(minute_key) AS utolso
        FROM (SELECT minute_key, ok FROM heartbeat ORDER BY id DESC LIMIT 1440)`,
@@ -248,7 +258,10 @@ async function apiQualityBody(env: Env): Promise<unknown> {
       `SELECT result, count(*) AS n FROM (
          SELECT result FROM fetch_log ORDER BY id DESC LIMIT 4320) GROUP BY result`,
     ).all(),
-    env.META.list({ prefix: 'resolve:' }),
+    env.DB.prepare(
+      `SELECT day, hour, total, resolved FROM resolve_hour
+       WHERE day IN (?, ?) ORDER BY day DESC, hour DESC LIMIT 24`,
+    ).bind(ma, tegnap).all<{ day: string; hour: number; total: number; resolved: number }>(),
     env.DB.prepare(
       `SELECT service, ok, latency_ms, error, created_at FROM api_status
        WHERE created_at >= strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-24 hours')
@@ -256,18 +269,12 @@ async function apiQualityBody(env: Env): Promise<unknown> {
     ).all(),
   ]);
 
-  const resolveStats: Array<{ ora: string; total: number; resolved: number; arany: number }> = [];
-  for (const key of resolveKeys.keys.slice(-24)) {
-    const raw = await env.META.get(key.name);
-    if (!raw) continue;
-    try {
-      const s = JSON.parse(raw) as { total: number; resolved: number };
-      resolveStats.push({ ora: key.name.slice(8), total: s.total, resolved: s.resolved, arany: s.total > 0 ? Math.round((s.resolved / s.total) * 100) : 0 });
-    } catch {
-      // sérült – átugorjuk
-    }
-  }
-
+  const resolveStats = (resolveRows.results ?? []).map((r) => ({
+    ora: `${r.day.slice(5)} ${String(r.hour).padStart(2, '0')}`,
+    total: r.total,
+    resolved: r.resolved,
+    arany: r.total > 0 ? Math.round((r.resolved / r.total) * 100) : 0,
+  }));
   return {
     uzemido_24h: hb24,
     fetch_24h: fetches.results ?? [],

@@ -60,20 +60,25 @@ a **realcity kiterjesztésben** (STU mező 1006). A késés tehát:
 egyezéssel (a BKK RT trip_id == statikus trip_id). A horgony nélküli járatok
 a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
-## Fogyasztás vs. free tier (tervezett, 2026-os limitjekkel)
+## Fogyasztás vs. free tier (a REFAKTOR után, 2026-os limitjekkel)
 
 | Erőforrás | Limit | A v3 fogyasztása | Arány |
 |---|---|---|---|
-| Workers request | 100 000/nap | 1 440 cron/nap (+web cache-csel) | ~2% |
-| Workers CPU | 10 ms/invocation | ~6–8 ms/perc; guard szeletel csúcson | ráéréses |
-| D1 írás | 100 000 sor/nap | ~28k sor/nap (törléssel együtt) | ~28% |
-| D1 olvasás | 5M sor/nap | <10k sor/nap | <1% |
+| Workers request | 100 000/nap | 1 440 cron/nap + API (Cache API-val a nézettség nagy része edge-ről megy) | ~2–5% |
+| Workers CPU | 10 ms/invocation | guard-szeletelt decode + perces digesztelés; órai olvasztás SQL-ben (a D1 végzi) | ráéréses |
+| D1 írás | 100 000 sor/nap | ~45–50k sor/nap (gyűjtés + digesztek + feed-dedup + levezetések + takarítás) | **~50%** |
+| D1 olvasás | 5M sor/nap | <0,5M (API-cache + SQL-olvasztás) | <10% |
 | D1 tárhely | 500 MB/db | ~150 MB, a line_day +4 MB/év | ~30% |
-| KV írás | 100 000/nap | ~7–8k/nap | ~8% |
-| KV tárhely | 1 GB | ~150 MB élő | ~15% |
-| META KV (artifact) | a KV limit része | 2×5,6 MB/nap, 7 napos TTL | a KV ~8%-án belül |
+| **KV írás** | **1 000/nap** | **<100/nap** (artifact 2–4 + AI-számláló + parse-resume) | **<10%** |
+| **KV olvasás** | 100 000/nap | ~3k (artifact/perc + stops/routes cache) | ~3% |
+| **KV lista/törlés** | **1 000/nap** | ~0 (a digesztelés D1-ben) | ~0% |
+| KV tárhely | 1 GB | ~60 MB (artifactek, 7 napos TTL) | ~6% |
+| Cache API | ingyenes | API-válaszok 30–3600 s TTL | – |
 | Pages build | 500/hó | 1 éjjeli | 6% |
 | GitLab CI (gitlab.com) | 400 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | ~30% / 0% |
+
+**A lecke:** a KV free tier írás/lista limitje 1000/nap (nem 100k!) – a gyakori
+írások D1-be költöztek; a KV ritka, nagy értékekre maradt (napi artifact).
 
 ## Éles példány
 

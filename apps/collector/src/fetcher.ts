@@ -13,7 +13,7 @@
  */
 
 import { FEED_URLS, type RtFeedType } from './feeds';
-import { RAW_TTL_SEC, SEEN_TTL_SEC, type Env } from './env';
+import type { Env } from './env';
 import { extractFeedTimestamp } from './protobuf';
 
 export type FetchResult = 'NEW' | 'DUPLICATE' | 'ERROR';
@@ -28,14 +28,6 @@ export interface FetchLogEntry {
 }
 
 const FETCH_TIMEOUT_MS = 20_000;
-
-function seenKey(feed: RtFeedType, feedTs: number): string {
-  return `seen:${feed}:${feedTs}`;
-}
-
-function rawKey(feed: RtFeedType, feedTs: number): string {
-  return `raw:${feed}:${feedTs}`;
-}
 
 /**
  * Egy RT feed letöltése és nyers tárolása.
@@ -102,9 +94,20 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
       }) };
     }
 
-    // Fetch-szintű dedup: ismert feed_timestamp újbóli letöltése
-    const alreadySeen = await env.SEEN.get(seenKey(feed, feedTs));
-    if (alreadySeen !== null) {
+    // Fetch-szintű dedup D1-ben (a KV 1000 írás/nap limitje miatt):
+    // INSERT OR IGNORE – ha már létezik, a feed régi.
+    let dupValtozas = 0;
+    try {
+      const eredmeny = await env.DB.prepare(
+        `INSERT OR IGNORE INTO feed_seen (feed_type, feed_ts) VALUES (?, ?)`,
+      ).bind(feed, feedTs).run();
+      dupValtozas = eredmeny.meta.changes;
+    } catch (e) {
+      // D1-hiba esetén nem deduplálunk – az újra-feldolgozás ártatlan
+      console.error(`[kfg] feed_seen írás hiba (${feed}):`, e);
+      dupValtozas = 1;
+    }
+    if (dupValtozas === 0) {
       return { entry: entry('DUPLICATE', {
         status_code: status,
         feed_timestamp: feedTs,
@@ -112,12 +115,9 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
       }) };
     }
 
-    // Nyers réteg KV-be (3 óra) + dedup-kulcs (48 óra), egymás után –
-    // ha a második hibázik, a watchdog a következő percben újra behúzza.
-    await env.RT_RAW.put(rawKey(feed, feedTs), payload, {
-      expirationTtl: RAW_TTL_SEC,
-    });
-    await env.SEEN.put(seenKey(feed, feedTs), '1', { expirationTtl: SEEN_TTL_SEC });
+    // A nyers KV-réteg kivezetve (a KV free tier 1000 írás/nap limitje miatt):
+    // a rebuild-forrás a 3 napig megmaradó minute_compact + minute_digests.
+    // A D1-es feed_seen dedupot fent már elvégeztük.
 
     return { entry: entry('NEW', {
       status_code: status,
