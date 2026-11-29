@@ -1,0 +1,68 @@
+# Statikus GTFS artifact-építő (GitHub Actions)
+#
+# Éjjel 02:20 UTC (03:20 CET): ekkorra a BKK statikus GTFS már friss, és a
+# szolgáltatási nap (BP-idő szerinti éjfél) régen átfordult. A job az aktuális
+# és a holnapi napot is legyártja, mert az éjszakai órákban mindkettő kell.
+#
+# Tárolás: a META KV névtér (7 napos TTL), mint korábban a GitLab CI-ban.
+#
+# Szükséges repository secretek (Settings > Secrets and variables > Actions):
+#   CLOUDFLARE_API_TOKEN  – KV-írásjoggal (Workers KV Storage: Edit)
+#   CLOUDFLARE_ACCOUNT_ID – a Cloudflare-fiók azonosítója
+
+name: Statikus GTFS artifact
+
+on:
+  schedule:
+    - cron: "20 2 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: static-gtfs
+  cancel-in-progress: false
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+      CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Secretek ellenőrzése
+        run: |
+          test -n "$CLOUDFLARE_API_TOKEN" || { echo "::error::CLOUDFLARE_API_TOKEN hiányzik"; exit 1; }
+          test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo "::error::CLOUDFLARE_ACCOUNT_ID hiányzik"; exit 1; }
+
+      - name: Artifactek építése (ma és holnap)
+        run: |
+          python3 scripts/build-static.py --out-dir out
+          python3 scripts/build-static.py --out-dir out --tomorrow
+
+      - name: Feltöltés a META KV-ba
+        run: |
+          npm install --no-save wrangler@4
+          META_ID=$(npx wrangler kv namespace list | python3 -c 'import json,sys; print(next(n["id"] for n in json.load(sys.stdin) if n["title"] == "kfg-meta"))')
+          test -n "$META_ID"
+          for f in out/stop_times_*.bin out/stops.json out/routes.json; do
+            npx wrangler kv key put "$(basename "$f")" --namespace-id="$META_ID" \
+              --path="$f" --ttl=604800 --remote
+          done
+
+      - name: Összegzés
+        if: always()
+        run: |
+          test -f out/meta.json && cat out/meta.json || true

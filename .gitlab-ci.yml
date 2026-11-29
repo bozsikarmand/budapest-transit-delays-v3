@@ -1,4 +1,9 @@
-# Statikus GTFS artifact-építő – GitLab CI (a kanonikus CI; a GitHub csak tükör)
+# Statikus GTFS artifact-építő – GitLab CI (TARTALÉK)
+#
+# 2026-12-01-től a kanonikus futtató a GitHub Actions:
+#   .github/workflows/static-gtfs.yml
+# A GitLab-ütemezés nem indult el (a megosztott runner nem futtatta a jobot),
+# ezért a napi időzítés GitLabon kikapcsolva; ez a job csak kézzel indítható.
 #
 # Éjjel 02:20 UTC (03:20 CET) – a BKK statikus GTFS ekkor már friss,
 # a szolgáltatási nap (BP-idő szerinti éjfél) rég átfordult.
