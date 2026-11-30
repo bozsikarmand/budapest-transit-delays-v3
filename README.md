@@ -19,7 +19,7 @@ dedup + rebuild), ugyanazok a mutatók és oldalak, de minden a CF free tieren f
 | D1 írás | **100 000 sor/nap** (2026.09.01-től kemény cap) | kotegeles: ~12k sor/nap indexszel |
 | D1 tárhely | 5 GB, db-enként 500 MB | retencióval évekig elég |
 | Pages | korlátlan statikus, 500 build/hó | frontend + MDX |
-| KV | 100k írás/nap, 1 GB | ~5k írás/nap |
+| KV | 1 000 írás/nap, 100k olvasás/nap, 1 GB | <100 írás/nap |
 
 ## Architektúra
 

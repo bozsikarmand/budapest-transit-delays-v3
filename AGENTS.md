@@ -56,7 +56,7 @@ npm run db:local --workspace kesesfigyelo-collector      # lokális migráció
   megoldható parse-t egy invocationbe – szeleteljünk KV-kurzorral.
 - **D1 100k sor írás/nap, kemény cap**: új tábla/insert előtt számolj!
   (indexelt beszúrás = 2–3 írt sor). Cél: napi összes < 30k.
-- **KV 100k írás/nap**, KV érték max ~25 MB (feed-félméretek ok).
+- **KV 1 000 írás/nap** (olvasás: 100k/nap), KV érték max ~25 MB (feed-félméretek ok).
 - **Cron trigger max 5/account**: mindig a multiplexerbe kerül az új ütem.
 - Subrequest 50/invocation, memória 128 MB.
 
