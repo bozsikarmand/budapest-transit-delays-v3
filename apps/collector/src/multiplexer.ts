@@ -194,20 +194,16 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
 
   const tuFeed = results.find((r) => r.entry.feed_type === 'TRIP_UPDATES');
   statements.push(
+    // pending_json NULL: a statikus feloldás percben, memóriában megy – a
+    // 25 KB-os pending réteg csak a tárhelyt ette volna (500 MB/db free cap!)
     env.DB.prepare(
       `INSERT INTO minute_compact (minute_key, feed_ts, tu, vp, lines_json, pending_json, alerts_n)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+       VALUES (?, ?, ?, ?, ?, NULL, ?)
        ON CONFLICT(minute_key) DO UPDATE SET
          feed_ts = excluded.feed_ts,
          tu = minute_compact.tu + excluded.tu,
          vp = minute_compact.vp + excluded.vp,
          lines_json = excluded.lines_json,
-         -- a sor percenként egyszer íródik; konfliktus csak pótláskor lehet,
-         -- ott az újabb (nem üres) pend lista a mérvadó
-         pending_json = CASE
-           WHEN excluded.pending_json <> '[]' THEN excluded.pending_json
-           ELSE minute_compact.pending_json
-         END,
          alerts_n = minute_compact.alerts_n + excluded.alerts_n,
          updated_at = excluded.updated_at`,
     ).bind(
@@ -216,7 +212,6 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
       acc.tripUpdateCount,
       acc.vehicleCount,
       acc.snapshotJson(),
-      acc.pendingJson(),
       acc.alertCount,
     ),
   );
@@ -441,6 +436,48 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
   console.log(`[kfg] rollups kész: ${day} ${hour}ó – ${byRoute.size} vonal, ${lineRows.length} útvonal`);
 }
 
+interface DigestPayload {
+  nap: string;
+  halozati_top: Array<{ route: string; perc: number; n: number }>;
+  riasztasok: number;
+  uzemido: number | null;
+}
+
+/** Ntfy push a napi digestből. Visszaadja: sikerült-e és mi volt a hiba. */
+async function digestKuldes(env: Env, nap: string, payload: DigestPayload): Promise<{ sent: number; error: string | null }> {
+  let sent = 0;
+  let error: string | null = null;
+  try {
+    const base = (await getConfig(env, 'NTFY_BASE_URL', 'https://ntfy.sh')).replace(/\/$/, '');
+    const topic = await getConfig(env, 'NTFY_TOPIC', 'kesesfigyelo');
+    // régi (route_id/med) és új (route/perc) formátumot is kezelünk
+    const sorok = payload.halozati_top.map((t) => {
+      const r = (t as { route?: string; route_id?: string }).route ?? (t as { route_id?: string }).route_id ?? '?';
+      const p = (t as { perc?: number }).perc ?? Math.round(((t as { med?: number }).med ?? 0) / 60);
+      return `  ${r}: ${p} perc (n=${t.n})`;
+    });
+    const body = [
+      `Hálózat top késés (medián):`,
+      ...(sorok.length > 0 ? sorok : ['  (nincs elég adat)']),
+      `Riasztások: ${payload.riasztasok} db · Üzemidő: ${payload.uzemido ?? '?'}%`,
+    ].join('\n');
+    const r = await fetch(`${base}/${encodeURIComponent(topic)}`, {
+      method: 'POST',
+      headers: { Title: `🚍 Késésfigyelő – ${nap}`, Priority: 'default' },
+      body,
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (r.status >= 200 && r.status < 300) sent = 1;
+    else error = `HTTP ${r.status}`;
+  } catch (e) {
+    error = e instanceof Error ? e.name : 'hiba';
+  }
+  if (sent === 1) {
+    await env.DB.prepare(`UPDATE daily_digest SET sent = 1, error = NULL WHERE day = ?`).bind(nap).run();
+  }
+  return { sent, error };
+}
+
 // ---------------------------------------------------------------------------
 // API-egészség probe (15 perc) – a v2 kfg_api_status portja
 // ---------------------------------------------------------------------------
@@ -588,6 +625,17 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
   }
 
   // 2) Napi digest: top késett vonalak + riasztások + üzemidő → daily_digest + ntfy
+  //    Előbb: a tegnapi elküldetlen digest újraküldése (pl. ntfy-timeout)
+  try {
+    const tegnapiDigest = await env.DB.prepare(
+      `SELECT payload FROM daily_digest WHERE day = ? AND sent = 0`,
+    ).bind(day).first<{ payload: string }>();
+    if (tegnapiDigest) {
+      await digestKuldes(env, day, JSON.parse(tegnapiDigest.payload) as DigestPayload);
+    }
+  } catch (e) {
+    console.error('[kfg] digest-újraküldés hiba:', e);
+  }
   try {
     const top = await env.DB.prepare(
       `SELECT route_id, med, n, late FROM line_day WHERE day = ? AND n >= 5
@@ -598,44 +646,17 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
       `SELECT count(*) AS n FROM alert_log WHERE day = ?`,
     ).bind(day).first<{ n: number }>();
 
-    const uptimeRaw = await env.META.get(`uptime:${day}`);
-    let uptime: number | null = null;
-    if (uptimeRaw) {
-      try {
-        const u = JSON.parse(uptimeRaw) as { n: number; ok: number };
-        uptime = u.n > 0 ? Math.round((u.ok / u.n) * 100) : null;
-      } catch { /* üres */ }
-    }
+    const uptimeRow = await env.DB.prepare(`SELECT n, ok FROM uptime_day WHERE day = ?`).bind(day).first<{ n: number; ok: number }>();
+    const uptime = uptimeRow && uptimeRow.n > 0 ? Math.round((uptimeRow.ok / uptimeRow.n) * 100) : null;
 
-    const payload = {
+    const payload: DigestPayload = {
       nap: day,
-      halozati_top: top.results ?? [],
+      halozati_top: (top.results ?? []).map((t) => ({ route: t.route_id, perc: Math.round(t.med / 60), n: t.n })),
       riasztasok: riasztasok?.n ?? 0,
       uzemido: uptime,
     };
 
-    let sent = 0;
-    let sendError: string | null = null;
-    try {
-      const base = (await getConfig(env, 'NTFY_BASE_URL', 'https://ntfy.sh')).replace(/\/$/, '');
-      const topic = await getConfig(env, 'NTFY_TOPIC', 'kesesfigyelo');
-      const sorok = (top.results ?? []).map((t) => `  ${t.route_id}: ${Math.round(t.med / 60)} perc (n=${t.n})`);
-      const body = [
-        `Hálózat top késés (medián):`,
-        ...(sorok.length > 0 ? sorok : ['  (nincs elég adat)']),
-        `Riasztások: ${payload.riasztasok} db · Üzemidő: ${uptime ?? '?'}%`,
-      ].join('\n');
-      const r = await fetch(`${base}/${encodeURIComponent(topic)}`, {
-        method: 'POST',
-        headers: { Title: `🚍 Késésfigyelő – ${day}`, Priority: 'default' },
-        body,
-        signal: AbortSignal.timeout(10_000),
-      });
-      if (r.status >= 200 && r.status < 300) sent = 1;
-      else sendError = `HTTP ${r.status}`;
-    } catch (e) {
-      sendError = e instanceof Error ? e.name : 'hiba';
-    }
+    const { sent, error: sendError } = await digestKuldes(env, day, payload);
 
     await env.DB.prepare(
       `INSERT INTO daily_digest (day, payload, sent, error) VALUES (?, ?, ?, ?)
@@ -649,7 +670,7 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
 
   // 3) Retenciós takarítás (perc 3 nap, órai 30 nap, naplók 7–30–90 nap)
   await env.DB.batch([
-    env.DB.prepare(`DELETE FROM minute_compact WHERE minute_key < strftime('%Y-%m-%d %H:%M', 'now', '-3 days')`),
+    env.DB.prepare(`DELETE FROM minute_compact WHERE minute_key < strftime('%Y-%m-%d %H:%M', 'now', '-2 days')`),
     env.DB.prepare(`DELETE FROM line_hour WHERE day < strftime('%Y-%m-%d', 'now', '-30 days')`),
     env.DB.prepare(`DELETE FROM fetch_log WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`),
     env.DB.prepare(`DELETE FROM heartbeat WHERE created_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-90 days')`),
@@ -679,12 +700,26 @@ const TASKS: readonly Task[] = [
   { name: 'digest', everyMin: 1440, offset: 30, run: taskDigest },
 ];
 
+/** A COLLECTOR ütemezett belépője – KIZÁRÓLAG a perces gyűjtés.
+ *  (Az órai/15 perces/napi feladatokat a kesesfigyelo-tasks Worker futtatja –
+ *   külön cron, külön 10 ms-es CPU-keret.) */
 export async function runScheduled(env: Env): Promise<void> {
   const now = new Date();
   const minuteIndex = Math.floor(now.getTime() / 60_000);
   const ctx: TaskContext = { env, minuteIndex, minuteKey: minuteKeyOf(now), day: dayOf(now) };
+  try {
+    await taskCollect(ctx);
+  } catch (e) {
+    console.error('[kfg] collect hiba:', e);
+  }
+}
 
-  const due = TASKS.filter((t) => minuteIndex % t.everyMin === t.offset);
+export async function runCron(env: Env, includeCollect: boolean): Promise<void> {
+  const now = new Date();
+  const minuteIndex = Math.floor(now.getTime() / 60_000);
+  const ctx: TaskContext = { env, minuteIndex, minuteKey: minuteKeyOf(now), day: dayOf(now) };
+
+  const due = TASKS.filter((t) => (includeCollect || t.name !== 'collect') && minuteIndex % t.everyMin === t.offset);
   for (const task of due) {
     try {
       await task.run(ctx);

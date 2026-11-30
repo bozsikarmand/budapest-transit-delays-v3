@@ -1,0 +1,26 @@
+/**
+ * KFG_TASKS wrangler konfig – a levezető Worker (lásd src/index-tasks.ts).
+ * Ugyanazok a D1/KV bindingok, mint a collectornak; domain/assets nincs.
+ */
+{
+  "name": "kesesfigyelo-tasks",
+  "main": "src/index-tasks.ts",
+  "compatibility_date": "2026-11-15",
+  "triggers": {
+    "crons": ["* * * * *"]
+  },
+  "kv_namespaces": [
+    {
+      "binding": "META",
+      "id": "56052644860b4027a893c19d7cfe1f13"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "kesesfigyelo",
+      "database_id": "cfaddd23-a736-4157-bcb8-5a907f93bf8d",
+      "migrations_dir": "../../d1/migrations"
+    }
+  ]
+}

@@ -11,7 +11,8 @@
     "db:local": "wrangler d1 migrations apply kesesfigyelo --local",
     "db:remote": "wrangler d1 migrations apply kesesfigyelo --remote",
     "types:check": "tsc --noEmit",
-    "measure": "tsx scripts/measure-feeds.ts"
+    "measure": "tsx scripts/measure-feeds.ts",
+    "deploy:tasks": "wrangler deploy -c wrangler.tasks.jsonc"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20251115.0",
