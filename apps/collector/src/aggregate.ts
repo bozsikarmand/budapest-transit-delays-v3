@@ -13,7 +13,7 @@
 
 import { resolveRouteId, type AlertRecord, type TripUpdateRecord, type VehiclePositionRecord } from './gtfsrt';
 
-export const STOP_TOP_N = 30;
+export const STOP_TOP_N = 15;
 
 /** Egy vonal perc-aggregátuma. */
 interface LineAcc {

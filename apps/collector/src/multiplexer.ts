@@ -262,6 +262,12 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
 
 interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
 
+/** A perces digesztek felső korlátja: ennél régebbi sor akkor is törlődik,
+ *  ha az órai levezetése elmaradt (CPU-limit, hiba). Enélkül a feldolgozatlan
+ *  sorok (~0,1–0,25 MB/perc) betöltik a D1 500 MB-os free-tier korlátját,
+ *  és a gyűjtés leáll – így történt 2026-11-28-án. */
+const DIGEST_MAX_AGE_HOURS = 3;
+
 /**
  * Az előző óra levezetése: perces digesztek (linacc/resacc/stopacc) →
  * line_hour + network_hour. A percdobozokat SZANDÉKOSAN nem olvassa – a
@@ -272,7 +278,19 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
   const prevHourDate = new Date((ctx.minuteIndex - 5) * 60_000);
   prevHourDate.setUTCMinutes(0, 0, 0);
   prevHourDate.setUTCHours(prevHourDate.getUTCHours() - 1);
-  await runRollupsFor(ctx.env, dayOf(prevHourDate), prevHourDate.getUTCHours());
+  try {
+    await runRollupsFor(ctx.env, dayOf(prevHourDate), prevHourDate.getUTCHours());
+  } finally {
+    // Biztonsági takarítás: a levezetés sikerétől függetlenül fut.
+    const cutoff = minuteKeyOf(new Date((ctx.minuteIndex - DIGEST_MAX_AGE_HOURS * 60) * 60_000));
+    try {
+      const r = await ctx.env.DB.prepare(`DELETE FROM minute_digests WHERE minute_key < ?`).bind(cutoff).run();
+      const changes = r.meta?.changes ?? 0;
+      if (changes > 0) console.warn(`[kfg] ${changes} elmaradt digest-sor törölve (${cutoff} előtt)`);
+    } catch (e) {
+      console.error('[kfg] digest-takarítás hiba:', e);
+    }
+  }
 }
 
 async function runRollupsFor(env: Env, day: string, hour: number): Promise<void> {
@@ -441,6 +459,8 @@ interface DigestPayload {
   halozati_top: Array<{ route: string; perc: number; n: number }>;
   riasztasok: number;
   uzemido: number | null;
+  /** A D1-adatbázis mérete MB-ban (a free-tier korlát 500 MB). */
+  db_mb?: number | null;
 }
 
 /** Ntfy push a napi digestből. Visszaadja: sikerült-e és mi volt a hiba. */
@@ -460,6 +480,7 @@ async function digestKuldes(env: Env, nap: string, payload: DigestPayload): Prom
       `Hálózat top késés (medián):`,
       ...(sorok.length > 0 ? sorok : ['  (nincs elég adat)']),
       `Riasztások: ${payload.riasztasok} db · Üzemidő: ${payload.uzemido ?? '?'}%`,
+      ...(payload.db_mb != null ? [`D1-méret: ${payload.db_mb} MB / 500 MB${payload.db_mb >= 400 ? ' ⚠️' : ''}`] : []),
     ].join('\n');
     const r = await fetch(`${base}/${encodeURIComponent(topic)}`, {
       method: 'POST',
@@ -646,7 +667,10 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
       `SELECT count(*) AS n FROM alert_log WHERE day = ?`,
     ).bind(day).first<{ n: number }>();
 
-    const uptimeRow = await env.DB.prepare(`SELECT n, ok FROM uptime_day WHERE day = ?`).bind(day).first<{ n: number; ok: number }>();
+    const uptimeStmt = await env.DB.prepare(`SELECT n, ok FROM uptime_day WHERE day = ?`).bind(day).all<{ n: number; ok: number }>();
+    const uptimeRow = uptimeStmt.results?.[0] ?? null;
+    const dbBytes = (uptimeStmt.meta as { size_after?: number } | undefined)?.size_after;
+    const dbMb = typeof dbBytes === 'number' ? Math.round(dbBytes / 1e6) : null;
     const uptime = uptimeRow && uptimeRow.n > 0 ? Math.round((uptimeRow.ok / uptimeRow.n) * 100) : null;
 
     const payload: DigestPayload = {
@@ -654,6 +678,7 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
       halozati_top: (top.results ?? []).map((t) => ({ route: t.route_id, perc: Math.round(t.med / 60), n: t.n })),
       riasztasok: riasztasok?.n ?? 0,
       uzemido: uptime,
+      db_mb: dbMb,
     };
 
     const { sent, error: sendError } = await digestKuldes(env, day, payload);
