@@ -332,12 +332,14 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
        FROM minute_digests WHERE minute_key BETWEEN ? AND ?`,
     ).bind(fromKey, toKey).all<{ failed: number }>(),
     env.DB.prepare(
-      `SELECT r.key AS route, s.key AS stop,
+      // s.value = {stop, sum, n}; az s.key csak a tömbindex (0, 1, 2…), azzal
+      // a különböző megállók összekeveredtek (javítva: 2026-11-30)
+      `SELECT r.key AS route, json_extract(s.value, '$.stop') AS stop,
               SUM(json_extract(s.value, '$.sum')) AS sum,
               SUM(json_extract(s.value, '$.n')) AS n
        FROM minute_digests d, json_each(d.stops_json) r, json_each(r.value) s
        WHERE d.minute_key BETWEEN ? AND ?
-       GROUP BY r.key, s.key`,
+       GROUP BY r.key, json_extract(s.value, '$.stop')`,
     ).bind(fromKey, toKey).all<{ route: string; stop: string; sum: number; n: number }>(),
   ]);
 
@@ -571,6 +573,55 @@ async function taskProbe(ctx: TaskContext): Promise<void> {
 // Napi levezetés + digest + retenció
 // ---------------------------------------------------------------------------
 
+/**
+ * Egy nap line_day sorai a line_hour sorokból (?1 = nap, YYYY-MM-DD).
+ * - avg: az órai átlagok n-nel súlyozott átlaga
+ * - med: az órai mediánok mediánja (alsó középső elem, mint korábban)
+ * - stops_json: vonalanként a 30 legnagyobb késésösszegű megálló
+ * Exportálva, hogy kézi pótláshoz (wrangler d1 execute) is használható legyen.
+ */
+export const LINE_DAY_SQL = `
+WITH h AS (
+  SELECT route_id, n, avg, med, p90, max, late, veh, res_n, stops_json
+  FROM line_hour WHERE day = ?1
+),
+agg AS (
+  SELECT route_id, SUM(n) AS n,
+         CASE WHEN SUM(n) > 0 THEN CAST(ROUND(SUM(avg * n) * 1.0 / SUM(n)) AS INTEGER) ELSE 0 END AS avg,
+         MAX(p90) AS p90, MAX(max) AS max, SUM(late) AS late, SUM(veh) AS veh,
+         SUM(res_n) AS res_n, COUNT(*) AS cnt
+  FROM h GROUP BY route_id
+),
+medr AS (
+  SELECT route_id, med, ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY med) AS rn FROM h
+),
+st AS (
+  SELECT h.route_id, json_extract(s.value, '$.stop') AS stop,
+         SUM(json_extract(s.value, '$.sum')) AS sum, SUM(json_extract(s.value, '$.n')) AS n
+  FROM h, json_each(h.stops_json) s
+  WHERE h.stops_json IS NOT NULL AND json_valid(h.stops_json)
+  GROUP BY h.route_id, json_extract(s.value, '$.stop')
+),
+str AS (
+  SELECT route_id, stop, sum, n, ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY sum DESC) AS rn FROM st
+),
+stj AS (
+  SELECT route_id, json_group_array(json_object('stop', stop, 'sum', sum, 'n', n)) AS js
+  FROM (SELECT * FROM str WHERE rn <= 30 ORDER BY route_id, rn)
+  GROUP BY route_id
+)
+INSERT INTO line_day (day, route_id, n, avg, med, p90, max, late, veh, stops_json, res_n)
+SELECT ?1, a.route_id, a.n, a.avg, IFNULL(m.med, 0), a.p90, a.max, a.late, a.veh,
+       IFNULL(j.js, '[]'), a.res_n
+FROM agg a
+LEFT JOIN medr m ON m.route_id = a.route_id AND m.rn = a.cnt / 2 + 1
+LEFT JOIN stj j ON j.route_id = a.route_id
+WHERE true
+ON CONFLICT(day, route_id) DO UPDATE SET
+  n = excluded.n, avg = excluded.avg, med = excluded.med, p90 = excluded.p90,
+  max = excluded.max, late = excluded.late, veh = excluded.veh,
+  stops_json = excluded.stops_json, res_n = excluded.res_n, updated_at = excluded.updated_at`;
+
 async function taskDigest(ctx: TaskContext): Promise<void> {
   const { env } = ctx;
   const tegnap = new Date(ctx.minuteIndex * 60_000);
@@ -579,70 +630,16 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
   tegnap.setUTCDate(tegnap.getUTCDate() - 1);
   const day = dayOf(tegnap);
 
-  // 1) line_day levezetés az órai sorokból
-  const hours = await env.DB.prepare(
-    `SELECT route_id, n, avg, med, p90, max, late, veh, stops_json, res_n
-     FROM line_hour WHERE day = ?`,
-  ).bind(day).all<{ route_id: string; n: number; avg: number; med: number; p90: number; max: number; late: number; veh: number; stops_json: string | null; res_n: number }>();
-
-  if (hours.results && hours.results.length > 0) {
-    interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number; stops: Map<string, { sum: number; n: number }> }
-    const byRoute = new Map<string, Agg>();
-    for (const h of hours.results) {
-      let a = byRoute.get(h.route_id);
-      if (!a) {
-        a = { n: 0, sumAvg: 0, meds: [], p90: 0, max: 0, late: 0, veh: 0, res: 0, stops: new Map() };
-        byRoute.set(h.route_id, a);
-      }
-      a.n += h.n;
-      a.sumAvg += h.avg * h.n;
-      a.meds.push(h.med);
-      a.p90 = Math.max(a.p90, h.p90);
-      a.max = Math.max(a.max, h.max);
-      a.late += h.late;
-      a.veh += h.veh;
-      a.res += h.res_n;
-      if (h.stops_json) {
-        try {
-          for (const s of JSON.parse(h.stops_json) as Array<{ stop: string; sum: number; n: number }>) {
-            const cur = a.stops.get(s.stop) ?? { sum: 0, n: 0 };
-            cur.sum += s.sum;
-            cur.n += s.n;
-            a.stops.set(s.stop, cur);
-          }
-        } catch {
-          // sérült stops_json – átugorjuk
-        }
-      }
-    }
-
-    const stmts: D1PreparedStatement[] = [];
-    for (const [route, a] of byRoute) {
-      a.meds.sort((x, y) => x - y);
-      const stopsJson = JSON.stringify(
-        [...a.stops.entries()]
-          .map(([stop, s]) => ({ stop, sum: s.sum, n: s.n }))
-          .sort((x, y) => y.sum - x.sum)
-          .slice(0, 30),
-      );
-      stmts.push(
-        env.DB.prepare(
-          `INSERT INTO line_day (day, route_id, n, avg, med, p90, max, late, veh, stops_json, res_n)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-           ON CONFLICT(day, route_id) DO UPDATE SET
-             n = excluded.n, avg = excluded.avg, med = excluded.med, p90 = excluded.p90,
-             max = excluded.max, late = excluded.late, veh = excluded.veh,
-             stops_json = excluded.stops_json, res_n = excluded.res_n, updated_at = excluded.updated_at`,
-        ).bind(
-          day, route, a.n,
-          a.n > 0 ? Math.round(a.sumAvg / a.n) : 0,
-          a.meds[Math.floor(a.meds.length / 2)] ?? 0,
-          a.p90, a.max, a.late, a.veh, stopsJson, a.res,
-        ),
-      );
-    }
-    await env.DB.batch(stmts);
-    console.log(`[kfg] digest: ${day} – ${byRoute.size} vonal a line_day-be`);
+  // 1) line_day levezetés az órai sorokból – teljesen SQL-ben.
+  //    A korábbi JS-változat minden órai stops_json-t a workerben parse-olt;
+  //    ez a 10 ms-os free-tier CPU-limitbe nem fért bele, ezért 2026-11-21
+  //    óta egyetlen line_day sor sem készült. Most a D1 végzi a munkát, a
+  //    worker csak egy utasítást küld.
+  try {
+    const r = await env.DB.prepare(LINE_DAY_SQL).bind(day).run();
+    console.log(`[kfg] digest: ${day} – ${r.meta?.changes ?? 0} vonal a line_day-be`);
+  } catch (e) {
+    console.error(`[kfg] line_day levezetés hiba (${day}):`, e);
   }
 
   // 2) Napi digest: top késett vonalak + riasztások + üzemidő → daily_digest + ntfy

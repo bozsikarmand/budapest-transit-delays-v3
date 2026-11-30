@@ -45,6 +45,7 @@ export class MinuteAccumulator {
 
   addTripUpdate(rec: TripUpdateRecord): void {
     const route = resolveRouteId(rec.tripId, rec.routeId);
+    if (!route) return; // vonal nélküli rekord nem kerülhet az aggregátumba
     if (rec.delay === null) {
       // menetrendi horgony hiányzik – statikus feloldásra vár (fázis 3)
       if (rec.pend && rec.startDate) {
@@ -81,6 +82,7 @@ export class MinuteAccumulator {
 
   addVehiclePosition(rec: VehiclePositionRecord): void {
     const route = resolveRouteId(rec.tripId, rec.routeId);
+    if (!route) return;
     const acc = this.lines.get(route);
     if (acc) acc.vehicles++;
     else this.lines.set(route, { delays: [], vehicles: 1 });
