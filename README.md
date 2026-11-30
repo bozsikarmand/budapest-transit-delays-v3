@@ -90,7 +90,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, fetch_log + heartbeat (D1 batch), multiplexer
 - ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés, CPU-guardos szeletelés), perc-doboz, órai/napi levezetés, retenció
-- ✅ **Fázis 3**: statikus GTFS artifact (napi szűrés 284k → ~40k járat, KFG2 hash-index) META KV-ben, perces statikus feloldás (99%+), GitLab CI (napi 02:20 UTC)
+- ✅ **Fázis 3**: statikus GTFS artifact (napi szűrés 284k → ~40k járat, KFG2 hash-index) META KV-ben, perces statikus feloldás (99%+), GitHub Actions (napi 02:20 UTC)
 - ✅ **Fázis 4**: 10 oldalas Astro + MDX UI (áttekintő, vonal + élő perces görbe, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, AI-asszisztens, funkciók, módszertan)
 - ✅ **Fázis 5**: AI proxy (Groq, per-IP cap), riasztás-napló, napi digest + ntfy push, API-probe
 - ✅ **Fázis 6**: keményítés – API-cache (Cache API), D1-digesztek + SQL-olvasztás, perces „ma” görbék, adatminőség oldal, MDX módszertan
@@ -121,8 +121,9 @@ cd apps/collector
 # titok beállítása ÉLESBEN (sosem a repoban!)
 npx wrangler secret put BKK_API_KEY
 
-npx wrangler d1 migrations apply kesesfigyelo --remote   # séma
-npx wrangler deploy                                       # deploy
+npx wrangler d1 migrations apply kesesfigyelo --remote   # séma (kézzel, deploy előtt)
+npx wrangler deploy                                       # collector, kézi tartalék
+npx wrangler deploy -c wrangler.tasks.jsonc               # tasks worker, kézi tartalék
 npx wrangler tail                                         # élő napló
 
 # feed-mérés (méret, CPU-idő – a fázis 2 szeletméretezéséhez)
@@ -130,6 +131,17 @@ npm run measure
 ```
 
 A provizionálás (KV + D1 létrehozás, idempotens): `bash scripts/provision.sh`
+
+### Automatikus deploy és CI (2026-11-30-tól)
+
+| Mi | Hol fut | Mikor |
+|---|---|---|
+| `kesesfigyelo-collector` deploy (frontend buildje is) | Cloudflare Workers Builds, a GitHub-repóhoz kötve | minden `main`-push |
+| `kesesfigyelo-tasks` deploy | Cloudflare Workers Builds, figyelt útvonal: `apps/collector/*`, `d1/*` | ha a worker kódja változik |
+| statikus GTFS artifact (`routes.json`, `stops.json`, `stop_times_*.bin`) | GitHub Actions: `.github/workflows/static-gtfs.yml` | naponta 02:20 UTC és kézzel |
+
+A D1-migrációk nincsenek a buildben, azokat továbbra is kézzel kell futtatni.
+A napi ntfy-digest jelzi a D1 méretét (free-tier korlát: 500 MB).
 
 ## Szabályok (a v1/v2-ből átemerve)
 
