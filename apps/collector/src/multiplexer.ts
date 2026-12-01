@@ -75,7 +75,7 @@ async function getConfig(env: Env, key: string, fallback: string): Promise<strin
  * (2026-11-30): 2,8 MB-ig minden perc belefért a CPU-keretbe, 4 MB fölött
  * nem; 1,5 MB tartalékot hagy a statikus feloldásnak és a D1-írásnak.
  */
-export const TU_BYTE_BUDGET = 1_500_000;
+export const TU_BYTE_BUDGET = 1_000_000;
 
 /** Mintavételi arány: 1 = teljes feed, k = percenként minden k-adik entitás. */
 export function sampleModFor(feed: RtFeedType, payloadBytes: number): number {

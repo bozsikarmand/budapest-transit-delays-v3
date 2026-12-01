@@ -53,7 +53,7 @@ Az éles mérés (2026-11-30) szerint a TRIP_UPDATES nappal 5–7 MB (éjjel 0,6
 és 4 MB fölött a perces futások negyede-fele `exceededCpu`-val leállt. Időalapú
 guard Workersben nem működik (a `Date.now()` CPU-munka közben nem halad), ezért
 a collector **forgó mintavétellel** dolgozik: percenként legfeljebb
-`TU_BYTE_BUDGET` (1,5 MB) bájtnyi entitást dekódol, nagy feednél minden k-adikat,
+`TU_BYTE_BUDGET` (1 MB) bájtnyi entitást dekódol, nagy feednél minden k-adikat,
 és a kiválasztott hányad percenként forog, így k perc alatt minden járat sorra
 kerül. Az arány (`sample`) a heartbeatben látszik; a heartbeat már a futás elején
 `ok=0`-val íródik, így egy megszakadt perc sem tűnik el. Minta-feedek: `npm run measure`.
