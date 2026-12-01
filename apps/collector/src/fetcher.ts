@@ -60,8 +60,11 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
       try {
+        // identity: a BKK alapból gzip-pel küld, és a Workers a kitömörítést a
+        // meghívás CPU-idejéből végezné (nappal 5-7 MB). Tömörítetlenül a több
+        // letöltött bájt hálózati várakozás, nem CPU.
         const response = await fetch(url, {
-          headers: { Accept: '*/*' },
+          headers: { Accept: '*/*', 'Accept-Encoding': 'identity' },
           signal: controller.signal,
         });
         status = response.status;
