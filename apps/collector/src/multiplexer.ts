@@ -493,7 +493,7 @@ async function digestKuldes(env: Env, nap: string, payload: DigestPayload): Prom
   let error: string | null = null;
   try {
     const base = (await getConfig(env, 'NTFY_BASE_URL', 'https://ntfy.sh')).replace(/\/$/, '');
-    const topic = await getConfig(env, 'NTFY_TOPIC', 'kesesfigyelo');
+    const topic = await getConfig(env, 'NTFY_TOPIC', 'kesesfigyelo-armands');
     // régi (route_id/med) és új (route/perc) formátumot is kezelünk
     const sorok = payload.halozati_top.map((t) => {
       const r = (t as { route?: string; route_id?: string }).route ?? (t as { route_id?: string }).route_id ?? '?';
