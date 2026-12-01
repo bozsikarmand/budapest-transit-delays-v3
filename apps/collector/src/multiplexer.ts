@@ -18,7 +18,7 @@ import { FEED_URLS, RT_FEEDS, type RtFeedType } from './feeds';
 import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
 import { decodeFeed } from './gtfsrt';
-import { completePending, callbacksFor, DECODE_GUARD_MS, savePending } from './parseChain';
+import { completePending, callbacksFor, savePending } from './parseChain';
 import { budapestMidnightUtc, resolveHourWeighted, StaticLookup, type PendEntry } from './resolver';
 
 interface TaskContext {
@@ -70,18 +70,31 @@ async function getConfig(env: Env, key: string, fallback: string): Promise<strin
 // ---------------------------------------------------------------------------
 
 // A decode wrapper: a parseChain.callbacksFor + guard konfig egy helyen
+/**
+ * A TRIP_UPDATES percenként ennyi bájtnyi entitást dekódolhat. Éles mérés
+ * (2026-11-30): 2,8 MB-ig minden perc belefért a CPU-keretbe, 4 MB fölött
+ * nem; 1,5 MB tartalékot hagy a statikus feloldásnak és a D1-írásnak.
+ */
+export const TU_BYTE_BUDGET = 1_500_000;
+
+/** Mintavételi arány: 1 = teljes feed, k = percenként minden k-adik entitás. */
+export function sampleModFor(feed: RtFeedType, payloadBytes: number): number {
+  if (feed !== 'TRIP_UPDATES') return 1;
+  return Math.max(1, Math.ceil(payloadBytes / TU_BYTE_BUDGET));
+}
+
 function decodeWithCallbacks(
   payload: Uint8Array,
   feed: RtFeedType,
   acc: MinuteAccumulator,
   onVp: ((p: { route: string; lat: number; lon: number; vid: string }) => void) | undefined,
-  startedAt: number,
-): { done: boolean; pos: number } {
+  minuteIndex: number,
+): { done: boolean; pos: number; mod: number; entities: number; decoded: number } {
+  const mod = sampleModFor(feed, payload.length);
   const res = decodeFeed(payload, callbacksFor(feed, acc, onVp), {
-    guardMs: DECODE_GUARD_MS,
-    startedAt,
+    sample: { mod, phase: minuteIndex % mod },
   });
-  return { done: res.done, pos: res.pos };
+  return { done: res.done, pos: res.pos, mod, entities: res.entities, decoded: res.decoded };
 }
 
 async function taskCollect(ctx: TaskContext): Promise<void> {
@@ -92,6 +105,12 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
   const completed = await completePending(env, minuteKeyOf(new Date(minuteIndex * 60_000 - 60_000)));
   if (completed) console.log(`[kfg] ${minuteKey} – függő parse befejezve`);
 
+  // 1b) Heartbeat a nehéz munka ELŐTT (ok=0), a végén frissül: ha a futás
+  //     CPU-korláton megszakad, a perc akkor is látszik (befejezetlenként).
+  await env.DB.prepare(
+    `INSERT INTO heartbeat (minute_key, beat_ms, tasks, ok) VALUES (?, ?, ?, 0)`,
+  ).bind(minuteKey, Date.now(), JSON.stringify({ collect: 'started' })).run();
+
   // 2) Fetch (párhuzamos) + parse a NEW payloadokból azonnal, memóriában
   const results = await Promise.all(RT_FEEDS.map((feed) => fetchRtFeed(env, feed)));
   const logs: FetchLogEntry[] = results.map((r) => r.entry);
@@ -99,16 +118,20 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
   const acc = new MinuteAccumulator();
   const latestVehicles: Array<{ route: string; lat: number; lon: number; vid: string }> = [];
   let pend: { feed: RtFeedType; feedTs: number; pos: number } | null = null;
+  let tuSample = { mod: 1, entities: 0, decoded: 0 };
 
   for (let i = 0; i < results.length; i++) {
     const r = results[i];
     if (r.entry.result === 'NEW' && r.payload) {
-      const startedAt = Date.now();
       let onVp: ((p: { route: string; lat: number; lon: number; vid: string }) => void) | undefined;
       if (RT_FEEDS[i] === 'VEHICLE_POSITIONS') {
         onVp = (p) => latestVehicles.push(p);
       }
-      const res = decodeWithCallbacks(r.payload, RT_FEEDS[i], acc, onVp, startedAt);
+      const res = decodeWithCallbacks(r.payload, RT_FEEDS[i], acc, onVp, minuteIndex);
+      if (RT_FEEDS[i] === 'TRIP_UPDATES') {
+        tuSample = { mod: res.mod, entities: res.entities, decoded: res.decoded };
+        if (res.mod > 1) console.log(`[kfg] ${minuteKey} TU mintavétel 1/${res.mod} (${res.decoded}/${res.entities} entitás)`);
+      }
       if (!res.done) {
         pend = { feed: RT_FEEDS[i], feedTs: r.entry.feed_timestamp!, pos: res.pos };
         console.warn(`[kfg] ${minuteKey} ${RT_FEEDS[i]}: guard-ütés pos=${res.pos} – pend`);
@@ -182,13 +205,12 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
 
   statements.push(
     env.DB.prepare(
-      `INSERT INTO heartbeat (minute_key, beat_ms, tasks, ok)
-       VALUES (?, ?, ?, ?)`,
+      `UPDATE heartbeat SET beat_ms = ?, tasks = ?, ok = ? WHERE minute_key = ?`,
     ).bind(
-      minuteKey,
       Date.now(),
-      JSON.stringify({ collect: true, feeds: logs.map((r) => r.result), tu: acc.tripUpdateCount, vp: acc.vehicleCount, lines: acc.lineCount }),
+      JSON.stringify({ collect: true, feeds: logs.map((r) => r.result), tu: acc.tripUpdateCount, vp: acc.vehicleCount, lines: acc.lineCount, sample: tuSample.mod }),
       logs.every((r) => r.result !== 'ERROR') ? 1 : 0,
+      minuteKey,
     ),
   );
 

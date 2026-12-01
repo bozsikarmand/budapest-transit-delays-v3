@@ -2,14 +2,12 @@
  * Parse-lánc: a frissen letöltött (NEW) payloadok azonnali dekódolása
  * és a percdoboz építése.
  *
- * CPU-guard: decode-ms-enként wall-time ellenőrzés (a decode alatt nincs
- * I/O, így a wall ≈ CPU). Ha a guard kifut, a fennmaradó entitások
- * pozíciója META KV-be kerül (`pend:{minuteKey}`), és a következő
- * invocation FEJEZI BE a parse-t (a nyers payloadot a RT_RAW KV-ból
- * tölti vissza – 3 óráig elérhető).
+ * A CPU-korlátot a collector forgó mintavétellel tartja (multiplexer.ts,
+ * TU_BYTE_BUDGET), így a percen belüli parse mindig befejeződik.
  *
- * A folytatásnál a már kész perc-sorral ÖSSZEVONJUK az eredményt
- * (statisztikai közelítés – a guard-ütés ritka, lásd mérés a README-ben).
+ * A pend-útvonal (completePending) csak a korábbi, megszakítható parse
+ * maradványa: a nyers payloadot már nem tároljuk KV-ban (1000 írás/nap
+ * free limit), ezért egy esetleges pend-bejegyzést elenged.
  */
 
 import { MinuteAccumulator } from './aggregate';
@@ -17,8 +15,6 @@ import type { Env } from './env';
 import { decodeFeed, type FeedCallbacks } from './gtfsrt';
 import type { RtFeedType } from './feeds';
 
-/** Decode-guard: ennyi ms-nél hosszabb wall-time esetén szeletelünk. */
-export const DECODE_GUARD_MS = 6;
 
 interface Pend {
   feed: RtFeedType;
@@ -64,12 +60,7 @@ export function parsePayload(
   acc: MinuteAccumulator,
   startPos = 0,
 ): { done: boolean; pos: number } {
-  const startedAt = Date.now();
-  const res = decodeFeed(payload, callbacksFor(feed, acc), {
-    startPos,
-    guardMs: DECODE_GUARD_MS,
-    startedAt,
-  });
+  const res = decodeFeed(payload, callbacksFor(feed, acc), { startPos });
   return { done: res.done, pos: res.pos };
 }
 

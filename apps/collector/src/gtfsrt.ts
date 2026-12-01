@@ -4,11 +4,12 @@
  * Nem épít nagy objektumfákat: minden mezőt subarray-nézetként ad át,
  * az aggregátor (aggregate.ts) callbacken keresztül fogyasztja.
  *
- * Szeletelés: a top-szint entitásokon végigmegy, és entitásonként
- * ellenőrzi a wall-time CPU-korlátot (guardMs). Ha kifut, visszaadja
- * az abszolút pozíciót – a következő invocation onnan folytatja.
- * (Éjszakai mérés: 0,5 MB/478 entitás ≈ 1–3 ms teljes decode; a guard
- * a reggeli csúcs 3–5×-ös méretére biztosíték.)
+ * CPU-korlát: a hívó forgó mintavétellel (sample.mod/phase) szabja meg,
+ * hány entitást dekódolunk; a kihagyottakat csak átugorjuk. Időalapú guard
+ * Workersben nem működik, mert a Date.now() CPU-munka közben nem halad.
+ * (Éles mérés 2026-11-30: a TRIP_UPDATES éjjel 0,65 MB, nappal 5–7 MB;
+ * 2,8 MB-ig minden perc belefért, 4 MB fölött a percek negyede-fele
+ * exceededCpu-val állt le.)
  *
  * Struktúra (gtfs-realtime.proto részlete):
  *   FeedMessage:  header(1), entity(2×)
@@ -409,23 +410,37 @@ export interface DecodeResult {
   done: boolean;
   /** Abszolút byte-pozíció a payloadban (folytatáshoz). */
   pos: number;
+  /** Az összes entitás száma a feedben. */
   entities: number;
+  /** Ebből ténylegesen dekódolt (mintavételnél kevesebb). */
+  decoded: number;
+}
+
+/**
+ * Forgó mintavétel: csak az `index % mod === phase` entitásokat dekódoljuk,
+ * a többit átugorjuk (csak a hosszukat olvassuk). A phase percenként forog,
+ * így `mod` perc alatt minden entitás sorra kerül.
+ */
+export interface DecodeSample {
+  mod: number;
+  phase: number;
 }
 
 export function decodeFeed(
   payload: Uint8Array,
   cb: FeedCallbacks,
-  opts: { startPos?: number; guardMs?: number; startedAt?: number } = {},
+  opts: { startPos?: number; sample?: DecodeSample } = {},
 ): DecodeResult {
+  // Megjegyzés: Workersben a Date.now() CPU-munka közben nem halad (csak
+  // I/O-nál), ezért időalapú guard itt nem működik; a CPU-t a hívó a
+  // mintavételi aránnyal (sample.mod) korlátozza, a feed mérete alapján.
   let pos = opts.startPos ?? 0;
   let entities = 0;
-  const guardMs = opts.guardMs ?? 0;
-  const startedAt = opts.startedAt ?? Date.now();
+  let decoded = 0;
+  const mod = Math.max(1, opts.sample?.mod ?? 1);
+  const phase = ((opts.sample?.phase ?? 0) % mod + mod) % mod;
 
   while (pos < payload.length) {
-    if (guardMs > 0 && entities % 16 === 0 && Date.now() - startedAt > guardMs) {
-      return { done: false, pos, entities };
-    }
     const [tag, afterTag] = readVarint(payload, pos);
     pos = afterTag;
     const field = Math.floor(tag / 8);
@@ -435,7 +450,9 @@ export function decodeFeed(
       const [blen, blobStart] = readVarint(payload, pos);
       pos = blobStart + blen;
       if (pos > payload.length) break;
-      entities++;
+      const idx = entities++;
+      if (mod > 1 && idx % mod !== phase) continue;
+      decoded++;
       const entity = payload.subarray(blobStart, pos);
       try {
         walkFields(entity, (f2, w2, v2) => {
@@ -470,7 +487,7 @@ export function decodeFeed(
     if (pos > payload.length) break;
   }
 
-  return { done: pos >= payload.length, pos, entities };
+  return { done: pos >= payload.length, pos, entities, decoded };
 }
 
 /** Route-azonosító: TripDescriptor.route_id, fallback a trip_id első tagja. */

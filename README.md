@@ -14,7 +14,7 @@ dedup + rebuild), ugyanazok a mutatók és oldalak, de minden a CF free tieren f
 | Erőforrás | Free limit | A v3 használata |
 |---|---|---|
 | Workers request | 100 000/nap (cron is ez) | pipeline ~5–10k/nap |
-| **Workers CPU** | **10 ms / invocation** (HTTP *és* cron) | fejléc-kinyerés olcsó; a teljes parse **szeletelt lánc** (fázis 2) |
+| **Workers CPU** | **10 ms / invocation** (HTTP *és* cron) | fejléc-kinyerés olcsó; nagy feednél a parse **forgó mintavétellel** fut |
 | Cron trigger | 5/account | **1 multiplexer trigger** (perc-tick, belső eldöntés) |
 | D1 írás | **100 000 sor/nap** (2026.09.01-től kemény cap) | kotegeles: ~12k sor/nap indexszel |
 | D1 tárhely | 5 GB, db-enként 500 MB | retencióval évekig elég |
@@ -49,8 +49,14 @@ KV:  RT_RAW (nyers, 3h) · SEEN (dedup, 48h) · META (kurzor, rate-limit)
 | VehiclePositions | 0,05 MB | ~350 | 0,1 ms | ~0,9 ms |
 | Alerts | 0,08 MB | ~50 | 0,01 ms | ~0,5 ms |
 
-Csúcsidőben ~3–5×-es növekedésre számítunk; a 6 ms-es decode-guard ilyenkor
-szeletel (META pend + következő perces folytatás). Minta-feedek: `npm run measure`.
+Az éles mérés (2026-11-30) szerint a TRIP_UPDATES nappal 5–7 MB (éjjel 0,65 MB),
+és 4 MB fölött a perces futások negyede-fele `exceededCpu`-val leállt. Időalapú
+guard Workersben nem működik (a `Date.now()` CPU-munka közben nem halad), ezért
+a collector **forgó mintavétellel** dolgozik: percenként legfeljebb
+`TU_BYTE_BUDGET` (1,5 MB) bájtnyi entitást dekódol, nagy feednél minden k-adikat,
+és a kiválasztott hányad percenként forog, így k perc alatt minden járat sorra
+kerül. Az arány (`sample`) a heartbeatben látszik; a heartbeat már a futás elején
+`ok=0`-val íródik, így egy megszakadt perc sem tűnik el. Minta-feedek: `npm run measure`.
 
 **Kritikus BKK-sajátosság (a v2-ből portolva):** a BKK **nem tölti** a GTFS-RT
 `delay` mezőt, és az STU-k mindössze ~14%-ához küldi el a menetrendi horgonyt
@@ -65,7 +71,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 | Erőforrás | Limit | A v3 fogyasztása | Arány |
 |---|---|---|---|
 | Workers request | 100 000/nap | 1 440 cron/nap + API (Cache API-val a nézettség nagy része edge-ről megy) | ~2–5% |
-| Workers CPU | 10 ms/invocation | guard-szeletelt decode + perces digesztelés; órai olvasztás SQL-ben (a D1 végzi) | ráéréses |
+| Workers CPU | 10 ms/invocation | forgó mintavétel nagy TU-feednél + perces digesztelés; órai olvasztás SQL-ben (a D1 végzi) | csúcsidőben mintavételez |
 | D1 írás | 100 000 sor/nap | ~45–50k sor/nap (gyűjtés + digesztek + feed-dedup + levezetések + takarítás) | **~50%** |
 | D1 olvasás | 5M sor/nap | <0,5M (API-cache + SQL-olvasztás) | <10% |
 | D1 tárhely | 500 MB/db | ~150 MB, a line_day +4 MB/év | ~30% |
@@ -89,7 +95,7 @@ a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
 ## Állapot (2026-11-17 este – minden fázis élőben)
 
 - ✅ **Fázis 1**: collector váz – fetch, dedup, fetch_log + heartbeat (D1 batch), multiplexer
-- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés, CPU-guardos szeletelés), perc-doboz, órai/napi levezetés, retenció
+- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés, csúcsidőben forgó mintavétel), perc-doboz, órai/napi levezetés, retenció
 - ✅ **Fázis 3**: statikus GTFS artifact (napi szűrés 284k → ~40k járat, KFG2 hash-index) META KV-ben, perces statikus feloldás (99%+), GitHub Actions (napi 02:20 UTC)
 - ✅ **Fázis 4**: 10 oldalas Astro + MDX UI (áttekintő, vonal + élő perces görbe, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, AI-asszisztens, funkciók, módszertan)
 - ✅ **Fázis 5**: AI proxy (Groq, per-IP cap), riasztás-napló, napi digest + ntfy push, API-probe
