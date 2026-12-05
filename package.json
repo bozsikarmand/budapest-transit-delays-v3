@@ -10,6 +10,8 @@
     "dev": "npm run dev --workspace kesesfigyelo-collector",
     "test": "npm run test --workspace kesesfigyelo-collector",
     "typecheck": "npm run types:check --workspace kesesfigyelo-collector",
+    "build:web": "npm run build --workspace kesesfigyelo-web",
+    "seed:local": "bash scripts/seed-local.sh",
     "measure": "npm run measure --workspace kesesfigyelo-collector"
   },
   "allowScripts": {
