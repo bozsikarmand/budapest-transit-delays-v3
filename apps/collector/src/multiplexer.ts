@@ -2,11 +2,11 @@
  * Ütemező-multiplexer.
  *
  * Free tieren account-onként max 5 cron trigger áll rendelkezésre, ezért
- * EGY perc-tick fut és belül dönti el, mely feladatok esedékesek
+ * EGY perc-tick fut és belül dönti el, mely taskok esedékesek
  * (minuteIndex % everyMin == offset). Így az összes logikai ütemezésünk
  * 1 triggerből fut a végtelenségig.
  *
- * Feladatok:
+ * Taskok:
  *   collect  (perc)      – fetch 3 feed + parse + perc-doboz D1-be
  *   rollups  (óra :05)   – az előző óra line_hour levezetése a percdobozokból
  *   digest   (nap 00:30) – line_day levezetés + retenciós takarítás
@@ -725,11 +725,11 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// Feladat-regiszter – minden ütemezés 1 cron triggerből
+// Task-regiszter – minden ütemezés 1 cron triggerből
 // ---------------------------------------------------------------------------
 
 /**
- * A feladat-regiszter. Free tieren account-onként max 5 cron trigger áll
+ * A task-regiszter. Free tieren account-onként max 5 cron trigger áll
  * rendelkezésre, ezért EGY perc-tick fut és belül dönti el, mi esedékes.
  *
  *   collect  (perc)      – fetch 3 feed + parse + perc-doboz D1-be
@@ -745,7 +745,7 @@ const TASKS: readonly Task[] = [
 ];
 
 /** A COLLECTOR ütemezett belépője – KIZÁRÓLAG a perces gyűjtés.
- *  (Az órai/15 perces/napi feladatokat a kesesfigyelo-tasks Worker futtatja –
+ *  (Az órai/15 perces/napi taskokat a kesesfigyelo-tasks Worker futtatja –
  *   külön cron, külön 10 ms-es CPU-keret.) */
 export async function runScheduled(env: Env): Promise<void> {
   const now = new Date();
@@ -768,12 +768,12 @@ export async function runCron(env: Env, includeCollect: boolean): Promise<void> 
     try {
       await task.run(ctx);
     } catch (e) {
-      // Egy hibás feladat nem viheti el a többit; a következő percben újra.
-      console.error(`[kfg] "${task.name}" feladat hibázott:`, e);
+      // Egy hibás task nem viheti el a többit; a következő percben újra.
+      console.error(`[kfg] "${task.name}" task hibázott:`, e);
     }
   }
 
   if (due.length === 0) {
-    console.log(`[kfg] ${ctx.minuteKey} – nincs esedékes feladat`);
+    console.log(`[kfg] ${ctx.minuteKey} – nincs esedékes task`);
   }
 }

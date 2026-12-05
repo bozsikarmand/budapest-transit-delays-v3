@@ -32,4 +32,4 @@ CREATE TABLE IF NOT EXISTS api_status (
   created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
 
--- Retenció (a napi takarító-feladat végzi): alert_log 7 nap, api_status 7 nap
+-- Retenció (a napi takarító-task végzi): alert_log 7 nap, api_status 7 nap

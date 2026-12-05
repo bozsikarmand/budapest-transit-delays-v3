@@ -47,7 +47,7 @@ járművek mediánja, a hálózati érték a vonalak mediánja.
 
 ## Free-tier fegyelem
 
-- Egyetlen Worker, **egy cron trigger**: a perc-tick multiplexer dönti el, hogy a perc / órai / napi feladat fut-e.
+- Egyetlen Worker, **egy cron trigger**: a perc-tick multiplexer dönti el, hogy a perc / órai / napi task fut-e.
 - A decoder 6 ms-os CPU-guarddal szeletel; a feldolgozatlan maradék KV-kurzorral a következő perces invocationben folytatódik.
 - D1 írás naponta ~28 ezer sor (limit: 100 ezer), kötegelt batch-ekben.
 - A statikus artifactek (5,6 MB / nap) META KV-ben, 7 napos TTL-lel – semmi sem igényel fizetési módot.

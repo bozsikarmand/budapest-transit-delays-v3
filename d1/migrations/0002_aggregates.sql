@@ -48,5 +48,5 @@ CREATE TABLE IF NOT EXISTS line_day (
   PRIMARY KEY (day, route_id)
 );
 
--- Retenció (a napi takarító-feladat végzi):
+-- Retenció (a napi takarító-task végzi):
 --   minute_compact 3 nap · line_hour 30 nap · fetch_log 30 nap · heartbeat 90 nap

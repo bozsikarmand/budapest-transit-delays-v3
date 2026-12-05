@@ -7,7 +7,7 @@ Kommunikáció és kód-kommentek nyelve: **magyar** (a v1/v2 konvenció).
 ## Struktúra
 
 - `apps/collector/` – Cloudflare Worker: cron-multiplexer, fetch, dedup, nyers KV, D1 napló
-  - `src/multiplexer.ts` – feladat-regiszter (1 cron trigger! új ütemezés = új Task bejegyzés)
+  - `src/multiplexer.ts` – task-regiszter (1 cron trigger! új ütemezés = új Task bejegyzés)
   - `src/fetcher.ts` – feed-letöltő (sosem dob kivételt, sosem naplóz titkot)
   - `src/protobuf.ts` – minimalista wire-reader (CPU-szegény, allokáció-mentes)
 - `d1/migrations/` – D1 séma (kötegelt írás, kevés index!)

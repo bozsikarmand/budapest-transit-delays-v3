@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS heartbeat (
   id         INTEGER PRIMARY KEY AUTOINCREMENT,
   minute_key TEXT    NOT NULL,                  -- 'YYYY-MM-DD HH:MM' (UTC)
   beat_ms    INTEGER NOT NULL,                  -- epoch ms
-  tasks      TEXT,                              -- JSON: mely feladatok futottak
+  tasks      TEXT,                              -- JSON: mely taskok futottak
   ok         INTEGER NOT NULL DEFAULT 1,
   created_at TEXT    NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
 );
