@@ -29,6 +29,56 @@ export interface FetchLogEntry {
 
 const FETCH_TIMEOUT_MS = 20_000;
 
+/** Replay mód: FEED_SOURCE=fixtures (.dev.vars) – csak lokális fejlesztéshez. */
+export function isFixtureMode(env: Env): boolean {
+  return env.FEED_SOURCE === 'fixtures';
+}
+
+/** A replay-fixture META KV-kulcsa (a scripts/seed-local.sh tölti fel). */
+export const fixtureKey = (feed: RtFeedType): string => `fixture:${feed}`;
+
+interface Download {
+  status: number | null;
+  payload: Uint8Array | null;
+  error: string | null;
+}
+
+/** Letöltés a BKK-tól; kivételt nem dob, a hibaüzenetben nincs URL/kulcs. */
+async function download(env: Env, feed: RtFeedType): Promise<Download> {
+  const keyParam = env.API_KEY_PARAM || 'key';
+  const url = `${FEED_URLS[feed]}?${keyParam}=${encodeURIComponent(env.BKK_API_KEY)}`;
+  let status: number | null = null;
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      // identity: a BKK alapból gzip-pel küld, és a Workers a kitömörítést a
+      // meghívás CPU-idejéből végezné (nappal 5-7 MB). Tömörítetlenül a több
+      // letöltött bájt hálózati várakozás, nem CPU.
+      const response = await fetch(url, {
+        headers: { Accept: '*/*', 'Accept-Encoding': 'identity' },
+        signal: controller.signal,
+      });
+      status = response.status;
+      if (response.status !== 200) return { status, payload: null, error: `HTTP ${response.status}` };
+      return { status, payload: new Uint8Array(await response.arrayBuffer()), error: null };
+    } finally {
+      clearTimeout(timer);
+    }
+  } catch (e) {
+    // Hálózati/SSL hiba – URL és kulcs nélkül!
+    return { status, payload: null, error: `Hálózati hiba: ${e instanceof Error ? e.name : 'ismeretlen'}` };
+  }
+}
+
+/** Replay mód: a seed-local.sh által a helyi META KV-ba töltött minta-feed
+ *  (fixtures/rt/*.pb) – hálózat és BKK kulcs nélkül. */
+async function readFixture(env: Env, feed: RtFeedType): Promise<Download> {
+  const buf = await env.META.get(fixtureKey(feed), 'arrayBuffer');
+  if (!buf) return { status: null, payload: null, error: 'Fixture hiányzik a META KV-ban (futtasd: npm run seed:local)' };
+  return { status: 200, payload: new Uint8Array(buf), error: null };
+}
+
 /**
  * Egy RT feed letöltése és nyers tárolása.
  * Visszaadja a napló-bejegyzést és a payloadot (csak NEW esetben –
@@ -49,37 +99,8 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
   });
 
   try {
-    const keyParam = env.API_KEY_PARAM || 'key';
-    const url = `${FEED_URLS[feed]}?${keyParam}=${encodeURIComponent(env.BKK_API_KEY)}`;
-
-    let status: number | null = null;
-    let payload: Uint8Array | null = null;
-    let error: string | null = null;
-
-    try {
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-      try {
-        // identity: a BKK alapból gzip-pel küld, és a Workers a kitömörítést a
-        // meghívás CPU-idejéből végezné (nappal 5-7 MB). Tömörítetlenül a több
-        // letöltött bájt hálózati várakozás, nem CPU.
-        const response = await fetch(url, {
-          headers: { Accept: '*/*', 'Accept-Encoding': 'identity' },
-          signal: controller.signal,
-        });
-        status = response.status;
-        if (response.status === 200) {
-          payload = new Uint8Array(await response.arrayBuffer());
-        } else {
-          error = `HTTP ${response.status}`;
-        }
-      } finally {
-        clearTimeout(timer);
-      }
-    } catch (e) {
-      // Hálózati/SSL hiba – URL és kulcs nélkül!
-      error = `Hálózati hiba: ${e instanceof Error ? e.name : 'ismeretlen'}`;
-    }
+    const replay = isFixtureMode(env);
+    const { status, payload, error } = replay ? await readFixture(env, feed) : await download(env, feed);
 
     if (error !== null || payload === null || payload.length === 0) {
       return { entry: entry('ERROR', {
@@ -99,11 +120,14 @@ export async function fetchRtFeed(env: Env, feed: RtFeedType): Promise<{
 
     // Fetch-szintű dedup D1-ben (a KV 1000 írás/nap limitje miatt):
     // INSERT OR IGNORE – ha már létezik, a feed régi.
+    // Replay módban ugyanaz a fixture jön minden percben: a dedup-kulcs a
+    // lejátszás perce, különben az első perc után minden DUPLICATE lenne.
+    const dedupTs = replay ? Math.floor(Date.now() / 60_000) * 60 : feedTs;
     let dupValtozas = 0;
     try {
       const eredmeny = await env.DB.prepare(
         `INSERT OR IGNORE INTO feed_seen (feed_type, feed_ts) VALUES (?, ?)`,
-      ).bind(feed, feedTs).run();
+      ).bind(feed, dedupTs).run();
       dupValtozas = eredmeny.meta.changes;
     } catch (e) {
       // D1-hiba esetén nem deduplálunk – az újra-feldolgozás ártatlan

@@ -1,2 +1,13 @@
-# BKK OpenData API kulcs (https://opendata.bkk.hu) – sosem kerul gitbe!
+# Lokális fejlesztés titkai – másold: cp .dev.vars.example .dev.vars
+# A .dev.vars sosem kerül gitbe.
+
+# Demó/replay mód: a feedek a repóban lévő fixtures/rt/*.pb fájlokból jönnek
+# (a scripts/seed-local.sh tölti a helyi META KV-ba), BKK kulcs nélkül.
+# Élő BKK-adathoz töröld ezt a sort, és add meg a BKK_API_KEY-t.
+FEED_SOURCE=fixtures
+
+# BKK OpenData API kulcs (https://opendata.bkk.hu) – csak élő módhoz kell.
 BKK_API_KEY=
+
+# Groq API kulcs (opcionális) – nélküle az /api/ai 503-at ad, minden más működik.
+GROQ_API_KEY=

@@ -22,6 +22,9 @@ export interface Env {
   BKK_API_KEY: string;
   /** Groq API kulcs az AI-assziszten shez (titok; nélküle az /api/ai 503). */
   GROQ_API_KEY?: string;
+  /** 'fixtures' = replay mód: a feedek a META KV `fixture:*` kulcsaiból jönnek
+   *  (lásd scripts/seed-local.sh), BKK kulcs nélkül. Élesben nincs beállítva. */
+  FEED_SOURCE?: string;
   /** Kulcs paraméter neve (BKK: 'key'). */
   API_KEY_PARAM?: string;
 }
