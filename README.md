@@ -1,5 +1,70 @@
 # Késésfigyelő v3
 
+## Quick start for reviewers
+
+Budapest public transport delay monitor on Cloudflare Workers: a cron Worker
+fetches the BKK GTFS-RT feeds every minute, decodes them with a hand-written
+protobuf reader, stores minute/hour/day aggregates in D1 and serves an Astro UI
+and a JSON API. The rest of this README is in Hungarian.
+
+Requirements: Node.js 22.12 or newer, npm, bash. Python 3 only for `scripts/build-static.py`. No BKK API key and no Cloudflare
+account are needed for the steps below; every `wrangler` call is `--local`.
+
+```bash
+npm install
+npm test             # Vitest: protobuf decoder, GTFS-RT parsing, delay resolver, aggregation
+npm run typecheck    # tsc for the Worker and the tests
+npm run seed:local   # web build, local D1 migrations, local KV data, demo aggregates
+npm run dev          # wrangler dev on http://localhost:8787
+```
+
+In a second terminal, run one collector minute and query the API:
+
+```bash
+curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
+curl http://localhost:8787/api/status      # heartbeat: 3 feeds NEW, 12 trip updates, 24 vehicles
+curl http://localhost:8787/api/overview    # latest minute, KPIs, 24-hour trend
+curl http://localhost:8787/api/line/3470   # one line (tram 47): hours, days, today's minutes
+curl http://localhost:8787/api/map         # vehicle positions and stops
+```
+
+Then open http://localhost:8787/. Cron triggers do not fire automatically in
+`wrangler dev`; repeat the first `curl` to simulate further minutes. API
+responses are cached for 30-3600 s (Cache API), so a refresh can lag behind.
+
+How the demo mode works:
+
+- `seed:local` copies `apps/collector/.dev.vars.example` to `.dev.vars` (only if
+  it does not exist). It sets `FEED_SOURCE=fixtures`.
+- With `FEED_SOURCE=fixtures` the collector reads the feeds from
+  `fixtures/rt/*.pb` (loaded into the local KV) instead of calling BKK.
+  These are real BKK feeds from 2026-12-01, cut to four routes. Without the
+  variable the code path is the production one.
+- Trips without a schedule anchor in the feed are resolved against
+  `fixtures/static/stop_times_20261201.bin`, built by `scripts/build-static.py`
+  from the mini GTFS in `fixtures/gtfs-mini`.
+- Hourly and daily tables (`line_hour`, `line_day`, `network_hour`) are filled
+  by a separate Worker in production. Locally `seed:local` inserts synthetic
+  values for them (`scripts/demo-aggregates.mjs`); skip with
+  `npm run seed:local -- --no-demo`. Minute data, alerts and the map come from
+  the replayed feeds.
+
+What needs real credentials:
+
+- Live data: a BKK OpenData key (`BKK_API_KEY` in `.dev.vars`, remove
+  `FEED_SOURCE`). `npm run measure` also needs it.
+- AI assistant (`/api/ai`): `GROQ_API_KEY`; without it the endpoint returns 503.
+- Deployment, remote D1/KV and the nightly static GTFS upload: a Cloudflare
+  account. The ids and route in `apps/collector/wrangler.jsonc` belong to the
+  author's account and are only used as local names in `wrangler dev`.
+
+CI (`.github/workflows/ci.yml`) runs typecheck, tests, a reproducibility check
+of the fixture artifact and `astro build` without secrets.
+
+Licence: MIT. Feed data in `fixtures/`: BKK OpenData, CC BY 4.0.
+
+---
+
 **Percenként gyűjti a budapesti közösségi közlekedés (BKK) valós idejű adatait,
 és megmutatja: melyik vonalon, mikor és hol romlik el a menetrend – a
 Cloudflare free tieren, 0 Ft fenntartási költséggel.**
@@ -106,18 +171,23 @@ Ismert átmeneti nyomok: a mai 12–13. óra hiányzik a `line_hour`-ból (a dé
 
 ## Gyorsindítás
 
+Demó mód, BKK kulcs és Cloudflare-fiók nélkül (részletek fent, angolul):
+
 ```bash
 npm install
-cp apps/collector/.dev.vars.example apps/collector/.dev.vars
-# szerkeszd: BKK_API_KEY=...  (https://opendata.bkk.hu)
+npm test && npm run typecheck
+npm run seed:local        # web build + helyi D1-migráció + helyi KV + demó-aggregátumok
+npm run dev               # wrangler dev, :8787
 
-# lokális migráció + dev szerver (a worker cronja itt is percenként megy)
-npm run db:local --workspace kesesfigyelo-collector
-npm run dev
-
-# ütemezett futtatás kézzel:  curl "localhost:8787/__scheduled?cron=*+*+*+*+*"
-# állapot:                   curl localhost:8787/
+# egy gyűjtési perc kézzel (lokálisan a cron nem fut magától):
+curl "localhost:8787/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
+curl localhost:8787/api/overview
 ```
+
+Élő BKK-adattal: az `apps/collector/.dev.vars`-ban töröld a `FEED_SOURCE=fixtures`
+sort, és add meg a `BKK_API_KEY`-t (https://opendata.bkk.hu). A statikus
+artifact élő adathoz: `python3 scripts/build-static.py --out-dir out`, majd
+`wrangler kv key put stop_times_YYYYMMDD.bin --path out/... --binding META --local`.
 
 ## Üzemeltetés (Cloudflare)
 
