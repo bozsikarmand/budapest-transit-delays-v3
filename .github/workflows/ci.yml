@@ -1,0 +1,47 @@
+# CI: típusellenőrzés, tesztek, frontend build – titkok nélkül.
+# (A deploy a Cloudflare Workers Builds dolga, a statikus artifact a
+#  static-gtfs.yml-é; ez a workflow a Cloudflare-fiókhoz nem nyúl.)
+
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: npm ci
+        run: npm ci
+
+      - name: Típusellenőrzés (collector + tesztek)
+        run: npm run typecheck
+
+      - name: Tesztek (Vitest)
+        run: npm test
+
+      - name: A mini KFG2 artifact reprodukálható a fixtures/gtfs-mini-ből
+        run: |
+          python3 scripts/build-static.py --gtfs-dir fixtures/gtfs-mini --date 2026-12-01 --out-dir "$RUNNER_TEMP/static"
+          cmp "$RUNNER_TEMP/static/stop_times_20261201.bin" fixtures/static/stop_times_20261201.bin
+          cmp "$RUNNER_TEMP/static/stops.json" fixtures/static/stops.json
+          cmp "$RUNNER_TEMP/static/routes.json" fixtures/static/routes.json
+
+      - name: Frontend build (astro build)
+        run: npm run build:web
