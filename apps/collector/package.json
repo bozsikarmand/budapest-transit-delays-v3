@@ -10,14 +10,17 @@
     "types": "wrangler types",
     "db:local": "wrangler d1 migrations apply kesesfigyelo --local",
     "db:remote": "wrangler d1 migrations apply kesesfigyelo --remote",
-    "types:check": "tsc --noEmit",
+    "types:check": "tsc --noEmit && tsc --noEmit -p test",
     "measure": "tsx scripts/measure-feeds.ts",
-    "deploy:tasks": "wrangler deploy -c wrangler.tasks.jsonc"
+    "deploy:tasks": "wrangler deploy -c wrangler.tasks.jsonc",
+    "test": "vitest run"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^4.20251115.0",
+    "@types/node": "^22.20.7",
     "tsx": "^4.19.0",
     "typescript": "^5.6.0",
+    "vitest": "^5.1.2",
     "wrangler": "^4.16.0"
   }
 }

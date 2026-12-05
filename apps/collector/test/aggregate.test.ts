@@ -1,0 +1,97 @@
+import { describe, expect, it } from 'vitest';
+import { MinuteAccumulator, STOP_TOP_N } from '../src/aggregate';
+import { decodeFeed, type TripUpdateRecord } from '../src/gtfsrt';
+import { budapestMidnightUtc, resolveHourWeighted, StaticLookup } from '../src/resolver';
+import { fixtureBuffer, fixtureBytes } from './helpers';
+
+const tu = (p: Partial<TripUpdateRecord>): TripUpdateRecord => ({
+  tripId: 'T', routeId: 'R', vehicleId: '', startDate: '20261201', delay: 0, stopDelays: [], pend: null, ...p,
+});
+
+describe('MinuteAccumulator', () => {
+  it('computes n / avg / median / p90 / max / late per line', () => {
+    const acc = new MinuteAccumulator();
+    for (const d of [0, 30, 60, 120, 600, 30, 90, 300, 45, 15]) acc.addTripUpdate(tu({ delay: d }));
+    const { lines } = JSON.parse(acc.snapshotJson());
+    // rendezve: 0 15 30 30 45 60 90 120 300 600
+    expect(lines.R).toEqual({ n: 10, avg: 129, med: 60, p90: 600, max: 600, late: 2, veh: 0 });
+    expect(acc.tripUpdateCount).toBe(10);
+  });
+
+  it('falls back to the trip_id prefix and drops records without a line', () => {
+    const acc = new MinuteAccumulator();
+    acc.addTripUpdate(tu({ tripId: '3470_X', routeId: '', delay: 10 }));
+    acc.addTripUpdate(tu({ tripId: '', routeId: '', delay: 10 }));
+    expect(Object.keys(acc.linesCompact())).toEqual(['3470']);
+  });
+
+  it('counts vehicles and keeps vehicle-only lines with n = 0', () => {
+    const acc = new MinuteAccumulator();
+    acc.addTripUpdate(tu({ routeId: 'A', delay: 20 }));
+    const vp = { tripId: '', vehicleId: 'V', lat: 47.5, lon: 19, timestamp: 0 };
+    acc.addVehiclePosition({ ...vp, routeId: 'A' });
+    acc.addVehiclePosition({ ...vp, routeId: 'B' });
+    acc.addVehiclePosition({ ...vp, routeId: 'B' });
+    expect(acc.linesCompact()).toEqual({
+      A: { n: 1, avg: 20, med: 20, p90: 20, max: 20, late: 0, veh: 1 },
+      B: { n: 0, avg: 0, med: 0, p90: 0, max: 0, late: 0, veh: 2 },
+    });
+    expect(acc.vehicleCount).toBe(3);
+  });
+
+  it('queues anchor-less trips for static resolution instead of counting them', () => {
+    const acc = new MinuteAccumulator();
+    acc.addTripUpdate(tu({ tripId: 'P1', delay: null, pend: { stopSeq: 3, estDep: 1000 } }));
+    acc.addTripUpdate(tu({ tripId: 'P2', delay: null, startDate: '', pend: { stopSeq: 3, estDep: 1000 } })); // dátum nélkül nem oldható fel
+    expect(acc.tripUpdateCount).toBe(0);
+    expect(acc.pendingList()).toEqual([{ t: 'P1', r: 'R', d: '20261201', s: 3, e: 1000, w: 1 }]);
+  });
+
+  it('keeps the top stops by summed delay, only from delayed vehicles', () => {
+    const acc = new MinuteAccumulator();
+    const stops = Array.from({ length: STOP_TOP_N + 5 }, (_, i) => ({ stopId: `S${i}`, delay: 60 + i }));
+    acc.addTripUpdate(tu({ delay: 120, stopDelays: stops }));
+    acc.addTripUpdate(tu({ delay: 120, stopDelays: [{ stopId: 'S0', delay: 1000 }] }));
+    acc.addTripUpdate(tu({ delay: 30, stopDelays: [{ stopId: 'IGNORED', delay: 9999 }] })); // nem késett jármű
+    const top = acc.topStopsJson().R;
+    expect(top).toHaveLength(STOP_TOP_N);
+    expect(top[0]).toEqual({ stop: 'S0', sum: 1060, n: 2 });
+    expect(top.map((s) => s.stop)).not.toContain('IGNORED');
+  });
+
+  it('truncates alerts to 20 entries, 10 routes and 120 characters', () => {
+    const acc = new MinuteAccumulator();
+    for (let i = 0; i < 25; i++) acc.addAlert({ routes: Array.from({ length: 12 }, (_, j) => `R${j}`), header: 'x'.repeat(200), description: '' });
+    const { alerts } = JSON.parse(acc.snapshotJson());
+    expect(alerts).toHaveLength(20);
+    expect(alerts[0].r).toHaveLength(10);
+    expect(alerts[0].h).toHaveLength(120);
+    expect(acc.alertCount).toBe(25);
+  });
+});
+
+describe('one collector minute from the committed samples', () => {
+  it('decode → aggregate → static resolution', () => {
+    const acc = new MinuteAccumulator();
+    decodeFeed(fixtureBytes('rt/trip_updates.pb'), { onTripUpdate: (r) => acc.addTripUpdate(r) });
+    decodeFeed(fixtureBytes('rt/vehicle_positions.pb'), { onVehiclePosition: (r) => acc.addVehiclePosition(r) });
+    decodeFeed(fixtureBytes('rt/alerts.pb'), { onAlert: (r) => acc.addAlert(r) });
+
+    const { lines, alerts } = JSON.parse(acc.snapshotJson());
+    expect(lines).toEqual({
+      '1005': { n: 3, avg: 98, med: 107, p90: 133, max: 133, late: 0, veh: 6 },
+      '3010': { n: 3, avg: 12, med: 0, p90: 37, max: 37, late: 0, veh: 6 },
+      '3470': { n: 3, avg: 92, med: 22, p90: 246, max: 246, late: 0, veh: 6 },
+      '4780': { n: 3, avg: 131, med: 86, p90: 230, max: 230, late: 0, veh: 6 },
+    });
+    expect(alerts).toHaveLength(3);
+
+    // a horgony nélküli 8 járat a mini KFG2 artifactből oldódik fel
+    const lookup = StaticLookup.parse(fixtureBuffer('static/stop_times_20261201.bin'));
+    const res = resolveHourWeighted(lookup, acc.pendingList(), budapestMidnightUtc('20261201'));
+    expect(res.failedW).toBe(0);
+    const n = Object.values(res.byRoute).reduce((s, a) => s + a.n, 0);
+    expect(n).toBe(8);
+    expect(res.byRoute['4780']).toEqual({ n: 2, sum: 42, max: 35, late: 0 });
+  });
+});
