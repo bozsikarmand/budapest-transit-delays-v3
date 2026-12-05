@@ -3,6 +3,7 @@
   "version": "3.0.0",
   "private": true,
   "description": "Késésfigyelő v3 – BKK késésfigyelő a Cloudflare free tieren (0 Ft fenntartás)",
+  "license": "MIT",
   "workspaces": [
     "apps/*"
   ],
