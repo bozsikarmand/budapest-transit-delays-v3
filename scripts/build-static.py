@@ -22,7 +22,10 @@ A bináris formátum (little-endian), KFG2 – hash-bucket indexszel:
 A késésfeloldáshoz a trip start_date kell még (a feedből jön); a dep_secs
 a szolgáltatási nap éjféljéhez relatív.
 
-Használat:  python3 scripts/build-static.py [--out-dir out/] [--date YYYYMMDD] [--tomorrow]
+Használat:  python3 scripts/build-static.py [--out-dir out/] [--date YYYY-MM-DD] [--tomorrow]
+                                            [--zip helyi.zip | --gtfs-dir könyvtár/]
+  --zip       letöltés helyett egy helyi GTFS zip
+  --gtfs-dir  kicsomagolt GTFS (pl. a tesztekhez: fixtures/gtfs-mini)
 """
 
 import csv
@@ -50,7 +53,20 @@ def download_zip(cache: Path) -> Path:
     return cache
 
 
-def read_csv(z: zipfile.ZipFile, name: str):
+class DirSource:
+    """Kicsomagolt GTFS-könyvtár a ZipFile.open() felületével."""
+
+    def __init__(self, root: Path):
+        self.root = root
+
+    def open(self, name: str):
+        path = self.root / name
+        if not path.exists():
+            raise KeyError(name)  # a zipfile is KeyError-t dob hiányzó fájlra
+        return open(path, 'rb')
+
+
+def read_csv(z, name: str):
     with z.open(name) as f:
         return list(csv.DictReader(io.TextIOWrapper(f, encoding='utf-8-sig')))
 
@@ -70,7 +86,7 @@ def djb2(bs: bytes) -> int:
 BUCKET_N = 65536
 
 
-def active_service_ids(z: zipfile.ZipFile, day: date) -> set[str]:
+def active_service_ids(z, day: date) -> set[str]:
     """Mely service_id-k aktívak az adott napon (calendar + calendar_dates)."""
     ymd = day.strftime('%Y%m%d')
     dow = day.weekday()  # 0 = hétfő
@@ -114,8 +130,12 @@ def main() -> None:
     ymd = target.strftime('%Y%m%d')
     print(f'↳ szolgáltatási nap: {ymd} ({target.strftime("%A")})')
 
-    zip_path = download_zip(Path('/tmp/opencode/kfg-gtfs-cache/budapest_gtfs.zip'))
-    z = zipfile.ZipFile(zip_path)
+    if '--gtfs-dir' in args:
+        z = DirSource(Path(args[args.index('--gtfs-dir') + 1]))
+    elif '--zip' in args:
+        z = zipfile.ZipFile(args[args.index('--zip') + 1])
+    else:
+        z = zipfile.ZipFile(download_zip(Path('/tmp/opencode/kfg-gtfs-cache/budapest_gtfs.zip')))
 
     print('↳ routes.txt')
     routes = read_csv(z, 'routes.txt')
