@@ -1,0 +1,113 @@
+stop_id,stop_name,stop_lat,stop_lon
+007884,Deák Ferenc tér M,47.497413,19.055158
+008146,Vajda Péter utca,47.481378,19.103199
+008147,Vajda Péter utca,47.481801,19.103611
+008148,Kőbányai út / Könyves Kálmán körút,47.485766,19.107079
+008149,Kőbányai út / Könyves Kálmán körút,47.486260,19.107530
+008152,Mester utca / Könyves Kálmán körút,47.469594,19.083740
+008153,Mester utca / Könyves Kálmán körút,47.469746,19.084483
+008155,Közvágóhíd H,47.468760,19.072769
+008262,Hidegkuti Nándor Stadion,47.490703,19.108915
+008265,Közvágóhíd H,47.468760,19.073512
+008286,Népliget M,47.476325,19.099294
+008591,Szent Gellért tér - Műegyetem M,47.483616,19.053537
+009025,Zichy Jenő utca,47.505192,19.057853
+009026,Zichy Jenő utca,47.505246,19.057588
+009309,Deák Ferenc tér M,47.497449,19.055715
+066451,Infopark,47.469194,19.059729
+066452,Infopark,47.469086,19.060499
+066453,Budafoki út / Dombóvári út,47.469797,19.053667
+066454,Budafoki út / Dombóvári út,47.469644,19.054370
+066455,Hauszmann Alajos utca / Szerémi út,47.466559,19.049568
+066456,Hauszmann Alajos utca / Szerémi út,47.467035,19.049754
+066457,Hengermalom út / Szerémi út,47.462097,19.048308
+066458,Hengermalom út / Szerémi út,47.462583,19.048507
+066459,Etele út / Fehérvári út,47.462376,19.042618
+066460,Etele út / Fehérvári út,47.462277,19.043347
+089411,Liszt Ferenc Airport 2,47.432677,19.261111
+089515,Kálvin tér M,47.490613,19.061858
+089517,Astoria M,47.494145,19.060146
+094505,Liszt Ferenc Airport 2,47.432703,19.261165
+099629,Bikás park M,47.463769,19.032417
+099630,Bikás park M,47.463625,19.033306
+099631,Bártfai utca,47.464236,19.028902
+099632,Bártfai utca,47.464110,19.029632
+099633,Kelenföld vasútállomás M,47.464010,19.023106
+099634,Kelenföld vasútállomás M,47.464469,19.023384
+F00569,Bécsi út / Vörösvári út,47.548796,19.029376
+F00586,Óbudai rendelőintézet,47.545936,19.033455
+F00587,Óbudai rendelőintézet,47.544884,19.034770
+F00614,Flórián tér,47.541539,19.039979
+F00615,Flórián tér,47.541116,19.040536
+F00626,Szentlélek tér H,47.539596,19.045199
+F00629,Szentlélek tér H,47.539362,19.045916
+F00922,Fővám tér M,47.487186,19.057810
+F00938,Báthory utca / Bajcsy-Zsilinszky út,47.507063,19.054270
+F00939,Báthory utca / Bajcsy-Zsilinszky út,47.506506,19.055716
+F00950,Deák Ferenc tér M,47.496945,19.055715
+F00970,Kossuth Lajos tér M,47.505966,19.050925
+F01006,Kálvin tér M,47.489461,19.061486
+F01007,Kálvin tér M,47.489083,19.062694
+F01013,Astoria M,47.494145,19.060146
+F01032,Akácfa utca,47.502054,19.062989
+F01033,Akácfa utca,47.502152,19.062963
+F01034,Király utca / Erzsébet körút,47.503573,19.065950
+F01036,Király utca / Erzsébet körút,47.503148,19.065418
+F01041,Izabella utca / Király utca,47.505425,19.069083
+F01043,Izabella utca / Király utca,47.505236,19.069030
+F01044,Lövölde tér,47.506899,19.071765
+F01045,Lövölde tér,47.507304,19.072123
+F01047,Reformáció park,47.507843,19.076026
+F01075,Opera M,47.503158,19.060918
+F01076,Opera M,47.503402,19.060269
+F01123,Bethlen Gábor utca,47.506422,19.076609
+F01124,Nefelejcs utca / Damjanich utca,47.507177,19.077751
+F01127,Bethlen Gábor tér,47.504514,19.078414
+F01129,Nefelejcs utca / István utca,47.504532,19.080365
+F01131,Keleti pályaudvar M (Garay utca),47.501824,19.082036
+F01275,Hidegkuti Nándor Stadion,47.491216,19.108982
+F01286,Népliget M,47.475893,19.098895
+F01322,Puskás Ferenc Stadion M,47.500418,19.108157
+F01323,Puskás Ferenc Stadion M,47.500966,19.108091
+F01328,Hős utca,47.496271,19.109134
+F01329,Hős utca,47.495722,19.109080
+F01498,Albert Flórián út,47.472423,19.095522
+F01499,Albert Flórián út,47.472746,19.096119
+F01502,Ferencváros vá. - Málenkij Robot Eh.,47.470293,19.089285
+F01503,Ferencváros vá. - Málenkij Robot Eh.,47.470204,19.088529
+F01905,Budafoki elágazás,47.435460,19.036433
+F01999,Újbuda-központ M,47.474800,19.046664
+F02003,Hauszmann Alajos utca,47.467039,19.043919
+F02009,Etele út / Fehérvári út,47.463398,19.042572
+F02014,Andor utca,47.455715,19.039836
+F02017,Albertfalva kitérő,47.452666,19.038776
+F02019,Albertfalva utca,47.447926,19.037583
+F02024,Fonyód utca,47.443789,19.036908
+F02029,Budafok kocsiszín,47.441783,19.036577
+F02149,Gárdonyi tér,47.480522,19.051932
+F02194,Móricz Zsigmond körtér M,47.477248,19.047328
+F02239,Csonka János tér,47.470259,19.045087
+F02241,Kalotaszeg utca,47.458827,19.040976
+F02527,Népfürdő utca / Árpád híd,47.536322,19.058867
+F02528,Népfürdő utca / Árpád híd,47.536115,19.059531
+F02578,Göncz Árpád városközpont M,47.532255,19.067313
+F02596,Lehel utca / Róbert Károly körút,47.525795,19.077536
+F02597,Lehel utca / Róbert Károly körút,47.526227,19.076952
+F02600,Göncz Árpád városközpont M,47.533002,19.066118
+F02631,Vágány utca / Róbert Károly körút,47.523653,19.080987
+F02632,Vágány utca / Róbert Károly körút,47.523257,19.081478
+F02642,Honvédkórház,47.530438,19.070181
+F02643,Honvédkórház,47.530069,19.070699
+F02731,Zugló vasútállomás,47.510928,19.099579
+F02732,Zugló vasútállomás,47.511333,19.099141
+F02743,Egressy út / Hungária körút,47.507184,19.104022
+F02744,Egressy út / Hungária körút,47.506779,19.104460
+F02893,Kacsóh Pongrác út,47.519099,19.088115
+F02894,Kacsóh Pongrác út,47.518704,19.088553
+F02923,"Erzsébet királyné útja, aluljáró",47.516427,19.091910
+F02924,"Erzsébet királyné útja, aluljáró",47.516814,19.091406
+F02979,Ajtósi Dürer sor,47.513448,19.096262
+F02980,Ajtósi Dürer sor,47.513835,19.095758
+F04382,Leányka utcai lakótelep,47.432501,19.037282
+F04397,Savoyai Jenő tér,47.429614,19.037879
+F04405,Városház tér,47.427087,19.039165

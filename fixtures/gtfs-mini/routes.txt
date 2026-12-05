@@ -1,0 +1,5 @@
+route_id,agency_id,route_short_name,route_long_name,route_type,route_color
+1005,BKK,100E,Deák Ferenc tér M / Liszt Ferenc Airport 2,3,009EE3
+3010,BKK,1,Kelenföld vasútállomás M / Bécsi út / Vörösvári út,0,FFD800
+3470,BKK,47,Deák Ferenc tér M / Városház tér,0,FFD800
+4780,BKK,78,Kossuth Lajos tér M / Keleti pályaudvar M,11,E41F18
