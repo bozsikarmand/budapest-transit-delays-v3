@@ -13,7 +13,7 @@
  *                          [fázis 5: ntfy push]
  */
 
-import { MinuteAccumulator } from './aggregate';
+import { MinuteAccumulator, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from './aggregate';
 import { FEED_URLS, RT_FEEDS, type RtFeedType } from './feeds';
 import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
@@ -307,12 +307,99 @@ async function taskRollups(ctx: TaskContext): Promise<void> {
     const cutoff = minuteKeyOf(new Date((ctx.minuteIndex - DIGEST_MAX_AGE_HOURS * 60) * 60_000));
     try {
       const r = await ctx.env.DB.prepare(`DELETE FROM minute_digests WHERE minute_key < ?`).bind(cutoff).run();
+      await ctx.env.DB.prepare(`DELETE FROM stop_hour_acc WHERE last_minute < ?`).bind(cutoff).run();
       const changes = r.meta?.changes ?? 0;
       if (changes > 0) console.warn(`[kfg] ${changes} elmaradt digest-sor törölve (${cutoff} előtt)`);
     } catch (e) {
       console.error('[kfg] digest-takarítás hiba:', e);
     }
   }
+}
+
+/** A megálló-gyűjtő legfeljebb ennyi digesztet olvaszt be tickenként
+ *  (lemaradás behozása, a 10 ms-es CPU-kereten belül). */
+const STOPACC_BATCH = 3;
+
+/**
+ * Megálló-gyűjtő (percenként, a tasks Workerben): a még be nem olvasztott
+ * perces digesztek stops_json-ját egyenként hozzáadja az órájuk
+ * stop_hour_acc sorához. Az utolsó 1 percet kihagyja, mert annak a
+ * digesztjét a collect épp írhatja.
+ */
+async function taskStopAcc(ctx: TaskContext): Promise<void> {
+  const { env } = ctx;
+  const upTo = minuteKeyOf(new Date((ctx.minuteIndex - 1) * 60_000)); // kizárólagos felső határ
+  const last = await env.DB.prepare(
+    `SELECT last_minute FROM stop_hour_acc ORDER BY last_minute DESC LIMIT 1`,
+  ).first<{ last_minute: string }>();
+  // Üres gyűjtőnél csak a friss percektől indul (a régebbi órákat a rollup
+  // SQL-tartaléka kezeli).
+  const after = last?.last_minute ?? minuteKeyOf(new Date((ctx.minuteIndex - 3) * 60_000));
+  const digests = await env.DB.prepare(
+    `SELECT minute_key, stops_json FROM minute_digests
+     WHERE minute_key > ? AND minute_key < ? ORDER BY minute_key LIMIT ?`,
+  ).bind(after, upTo, STOPACC_BATCH).all<{ minute_key: string; stops_json: string | null }>();
+
+  const byHour = new Map<string, { day: string; hour: number; acc: StopHourAcc; minutes: number; last: string }>();
+  for (const d of digests.results ?? []) {
+    const day = d.minute_key.slice(0, 10);
+    const hour = Number(d.minute_key.slice(11, 13));
+    const k = `${day} ${hour}`;
+    let h = byHour.get(k);
+    if (!h) {
+      const row = await env.DB.prepare(
+        `SELECT acc_json, minutes FROM stop_hour_acc WHERE day = ? AND hour = ?`,
+      ).bind(day, hour).first<{ acc_json: string; minutes: number }>();
+      h = { day, hour, acc: row ? (JSON.parse(row.acc_json) as StopHourAcc) : {}, minutes: row?.minutes ?? 0, last: d.minute_key };
+      byHour.set(k, h);
+    }
+    if (d.stops_json) mergeMinuteStops(h.acc, JSON.parse(d.stops_json));
+    h.minutes += 1;
+    h.last = d.minute_key;
+  }
+  for (const h of byHour.values()) {
+    await env.DB.prepare(
+      `INSERT INTO stop_hour_acc (day, hour, acc_json, minutes, last_minute) VALUES (?, ?, ?, ?, ?)
+       ON CONFLICT(day, hour) DO UPDATE SET acc_json = excluded.acc_json,
+         minutes = excluded.minutes, last_minute = excluded.last_minute`,
+    ).bind(h.day, h.hour, JSON.stringify(h.acc), h.minutes, h.last).run();
+  }
+}
+
+/**
+ * Az óra (route, stop) késésösszegei. Elsődlegesen a stop_hour_acc gyűjtőből
+ * (1 sorolvasás); ha az hiányos – nem minden digeszt került bele (pl. a
+ * gyűjtő indulása, kimaradt tick) –, a digesztek SQL-es kibontásából
+ * (~150k sorolvasás, ezért csak tartalék).
+ */
+async function hourStopRows(
+  env: Env, day: string, hour: number, fromKey: string, toKey: string,
+): Promise<Array<{ route: string; stop: string; sum: number; n: number }>> {
+  try {
+    const [acc, cnt] = await Promise.all([
+      env.DB.prepare(`SELECT acc_json, minutes FROM stop_hour_acc WHERE day = ? AND hour = ?`)
+        .bind(day, hour).first<{ acc_json: string; minutes: number }>(),
+      env.DB.prepare(`SELECT count(*) AS n FROM minute_digests WHERE minute_key BETWEEN ? AND ?`)
+        .bind(fromKey, toKey).first<{ n: number }>(),
+    ]);
+    if (acc && acc.minutes === (cnt?.n ?? -1)) {
+      return stopRowsFromAcc(JSON.parse(acc.acc_json) as StopHourAcc);
+    }
+    console.warn(`[kfg] rollups: hiányos megálló-gyűjtő (${day} ${hour}ó: ${acc?.minutes ?? 0}/${cnt?.n ?? 0}) – SQL-tartalék`);
+  } catch (e) {
+    console.error('[kfg] rollups: megálló-gyűjtő hiba – SQL-tartalék:', e);
+  }
+  const r = await env.DB.prepare(
+    // s.value = {stop, sum, n}; az s.key csak a tömbindex (0, 1, 2…), azzal
+    // a különböző megállók összekeveredtek (javítva: 2026-11-30)
+    `SELECT r.key AS route, json_extract(s.value, '$.stop') AS stop,
+            SUM(json_extract(s.value, '$.sum')) AS sum,
+            SUM(json_extract(s.value, '$.n')) AS n
+     FROM minute_digests d, json_each(d.stops_json) r, json_each(r.value) s
+     WHERE d.minute_key BETWEEN ? AND ?
+     GROUP BY r.key, json_extract(s.value, '$.stop')`,
+  ).bind(fromKey, toKey).all<{ route: string; stop: string; sum: number; n: number }>();
+  return r.results ?? [];
 }
 
 async function runRollupsFor(env: Env, day: string, hour: number): Promise<void> {
@@ -322,7 +409,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
 
   // A perces digesztek olvasztása SQL-ben (json_each) – a D1 végzi a nehéz
   // munkát, a worker CPU-ja csak a kis eredményt parse-olja (~1–2 ms).
-  const [lines, resolved, failedRows, stops] = await Promise.all([
+  const [lines, resolved, failedRows, stopRows] = await Promise.all([
     env.DB.prepare(
       `SELECT je.key AS route,
               SUM(json_extract(je.value, '$.n')) AS n,
@@ -353,16 +440,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
       `SELECT COALESCE(SUM(json_extract(resolved_json, '$.failed')), 0) AS failed
        FROM minute_digests WHERE minute_key BETWEEN ? AND ?`,
     ).bind(fromKey, toKey).all<{ failed: number }>(),
-    env.DB.prepare(
-      // s.value = {stop, sum, n}; az s.key csak a tömbindex (0, 1, 2…), azzal
-      // a különböző megállók összekeveredtek (javítva: 2026-11-30)
-      `SELECT r.key AS route, json_extract(s.value, '$.stop') AS stop,
-              SUM(json_extract(s.value, '$.sum')) AS sum,
-              SUM(json_extract(s.value, '$.n')) AS n
-       FROM minute_digests d, json_each(d.stops_json) r, json_each(r.value) s
-       WHERE d.minute_key BETWEEN ? AND ?
-       GROUP BY r.key, json_extract(s.value, '$.stop')`,
-    ).bind(fromKey, toKey).all<{ route: string; stop: string; sum: number; n: number }>(),
+    hourStopRows(env, day, hour, fromKey, toKey),
   ]);
 
   const lineRows = lines.results ?? [];
@@ -415,7 +493,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
 
   // Megálló-toplista: (route, stop) összegekből vonalanként top 30
   const stopsByRoute = new Map<string, Array<{ stop: string; sum: number; n: number }>>();
-  for (const row of stops.results ?? []) {
+  for (const row of stopRows) {
     let arr = stopsByRoute.get(row.route);
     if (!arr) {
       arr = [];
@@ -733,12 +811,14 @@ async function taskDigest(ctx: TaskContext): Promise<void> {
  * rendelkezésre, ezért EGY perc-tick fut és belül dönti el, mi esedékes.
  *
  *   collect  (perc)      – fetch 3 feed + parse + perc-doboz D1-be
+ *   stopacc  (perc)      – perces stops_json → órai megálló-gyűjtő (stop_hour_acc)
  *   rollups  (óra :05)   – az előző óra line_hour/network_hour levezetése
  *   probe    (15p :07)   – API-egészség: BKK/Groq/ntfy/open-meteo → api_status
  *   digest   (nap 00:30) – line_day + napi összefoglaló + ntfy push + takarítás
  */
 const TASKS: readonly Task[] = [
   { name: 'collect', everyMin: 1, offset: 0, run: taskCollect },
+  { name: 'stopacc', everyMin: 1, offset: 0, run: taskStopAcc }, // a rollups ELŐTT fusson
   { name: 'rollups', everyMin: 60, offset: 5, run: taskRollups },
   { name: 'probe', everyMin: 15, offset: 7, run: taskProbe },
   { name: 'digest', everyMin: 1440, offset: 30, run: taskDigest },

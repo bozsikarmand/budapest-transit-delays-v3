@@ -179,3 +179,39 @@ export class MinuteAccumulator {
     return this.pends.length;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Órai megálló-gyűjtő (stop_hour_acc): a perces stops_json-ok összeolvasztása
+// ---------------------------------------------------------------------------
+
+/** route → stop → [késésösszeg, darab] */
+export type StopHourAcc = Record<string, Record<string, [number, number]>>;
+
+/** Egy perces digeszt stops_json-jának ({route:[{stop,sum,n}]}) hozzáadása. */
+export function mergeMinuteStops(
+  acc: StopHourAcc,
+  minute: Record<string, Array<{ stop: string; sum: number; n: number }>>,
+): void {
+  for (const [route, arr] of Object.entries(minute)) {
+    const byStop = (acc[route] ??= {});
+    for (const s of arr) {
+      const cur = byStop[s.stop];
+      if (cur) {
+        cur[0] += s.sum ?? 0;
+        cur[1] += s.n ?? 0;
+      } else {
+        byStop[s.stop] = [s.sum ?? 0, s.n ?? 0];
+      }
+    }
+  }
+}
+
+/** A gyűjtő vonalankénti (route, stop) összegei – ugyanaz az alak, mint az
+ *  órai SQL-összesítés soraié. */
+export function stopRowsFromAcc(acc: StopHourAcc): Array<{ route: string; stop: string; sum: number; n: number }> {
+  const out: Array<{ route: string; stop: string; sum: number; n: number }> = [];
+  for (const [route, byStop] of Object.entries(acc)) {
+    for (const [stop, [sum, n]] of Object.entries(byStop)) out.push({ route, stop, sum, n });
+  }
+  return out;
+}

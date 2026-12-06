@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MinuteAccumulator, STOP_TOP_N } from '../src/aggregate';
+import { MinuteAccumulator, STOP_TOP_N, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from '../src/aggregate';
 import { decodeFeed, type TripUpdateRecord } from '../src/gtfsrt';
 import { budapestMidnightUtc, resolveHourWeighted, StaticLookup } from '../src/resolver';
 import { fixtureBuffer, fixtureBytes } from './helpers';
@@ -93,5 +93,36 @@ describe('one collector minute from the committed samples', () => {
     const n = Object.values(res.byRoute).reduce((s, a) => s + a.n, 0);
     expect(n).toBe(8);
     expect(res.byRoute['4780']).toEqual({ n: 2, sum: 42, max: 35, late: 0 });
+  });
+});
+
+describe('stop_hour_acc merge', () => {
+  it('sums (route, stop) pairs across minutes like the hourly SQL GROUP BY', () => {
+    const minutes: Array<Record<string, Array<{ stop: string; sum: number; n: number }>>> = [
+      { R1: [{ stop: 'A', sum: 120, n: 1 }, { stop: 'B', sum: 60, n: 1 }], R2: [{ stop: 'A', sum: 300, n: 2 }] },
+      { R1: [{ stop: 'A', sum: 180, n: 2 }] },
+      { R2: [{ stop: 'C', sum: 90, n: 1 }, { stop: 'A', sum: 30, n: 1 }] },
+    ];
+    let acc: StopHourAcc = {};
+    for (const m of minutes) {
+      mergeMinuteStops(acc, m);
+      acc = JSON.parse(JSON.stringify(acc)); // a D1-be írás/visszaolvasás körút
+    }
+    const rows = stopRowsFromAcc(acc).sort((a, b) => (a.route + a.stop).localeCompare(b.route + b.stop));
+    expect(rows).toEqual([
+      { route: 'R1', stop: 'A', sum: 300, n: 3 },
+      { route: 'R1', stop: 'B', sum: 60, n: 1 },
+      { route: 'R2', stop: 'A', sum: 330, n: 3 },
+      { route: 'R2', stop: 'C', sum: 90, n: 1 },
+    ]);
+  });
+
+  it('accepts the MinuteAccumulator topStopsJson output', () => {
+    const acc = new MinuteAccumulator();
+    acc.addTripUpdate(tu({ routeId: 'R', delay: 120, stopDelays: [{ stopId: 'S1', delay: 120 }] }));
+    const hour: StopHourAcc = {};
+    mergeMinuteStops(hour, acc.topStopsJson());
+    mergeMinuteStops(hour, acc.topStopsJson());
+    expect(stopRowsFromAcc(hour)).toEqual([{ route: 'R', stop: 'S1', sum: 240, n: 2 }]);
   });
 });
