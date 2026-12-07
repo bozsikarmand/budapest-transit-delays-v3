@@ -27,8 +27,8 @@
   },
   "routes": [
     {
-      "pattern": "kesesfigyelo.armands.dev/*",
-      "zone_name": "armands.dev"
+      "pattern": "kesesfigyelo.armands.dev",
+      "custom_domain": true
     }
   ],
   "kv_namespaces": [
