@@ -17,6 +17,13 @@
 # Szükséges CI változó (Settings > CI/CD > Variables, masked):
 #   CLOUDFLARE_API_TOKEN – KV írásjoggal (ugyanaz, amit a worker deployol)
 
+# Pipeline csak ütemezésre és kézi indításra jön létre; pushra nincs job,
+# és egy üres pipeline-t a GitLab hibásnak jelölne.
+workflow:
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+    - if: $CI_PIPELINE_SOURCE == "web"
+
 statikus-gtfs-artifact:
   image: python:3.13-slim
   rules:
@@ -30,8 +37,9 @@ statikus-gtfs-artifact:
     - python3 scripts/build-static.py --out-dir out --tomorrow
     - npm install --no-save wrangler@4
     # a kfg-meta névtér id-ja a provision során váltohat – dinamikusan
-    - META_ID=$(npx wrangler kv namespace list | grep -oP '"kfg-meta".*?"id": "\K[^"]+' | head -1)
-    - test -n "$META_ID"
+    - |
+      META_ID=$(npx wrangler kv namespace list | grep -oP '"kfg-meta".*?"id": "\K[^"]+' | head -1)
+      test -n "$META_ID"
     - |
       for f in out/stop_times_*.bin out/stops.json out/routes.json; do
         npx wrangler kv key put "$(basename "$f")" --namespace-id="$META_ID" \
