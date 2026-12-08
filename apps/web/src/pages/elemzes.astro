@@ -1,46 +1,6 @@
 ---
-import Base from '../layouts/Base.astro';
+// Vékony útvonal-fájl: a tartalom a Analysis nézetben (src/views/), mindkét nyelvhez közös.
+import Analysis from '../views/Analysis.astro';
 ---
 
-<Base title="Elemzés">
-  <p class="alcim">A hálózat késéseloszlása a legutóbbi percben – mennyire széles a szórás, hol a domináns tartomány.</p>
-
-  <div class="kartyak">
-    <div class="kartya"><div class="szam" id="e-n">…</div><div class="cimke">minta (jármű)</div></div>
-    <div class="kartya"><div class="szam" id="e-atlag">…</div><div class="cimke">átlagos átlagkésés</div></div>
-    <div class="kartya"><div class="szam" id="e-p90">…</div><div class="cimke">átlagos p90</div></div>
-    <div class="kartya"><div class="szam rossz" id="e-late">…</div><div class="cimke">viszonylat ≥5 perccel</div></div>
-  </div>
-
-  <h2>Viszonylatonkénti szórás (medián vs. p90) <span class="halk" id="e-perc"></span></h2>
-  <div class="kartya">
-    <table>
-      <tr><th>viszonylat</th><th>medián</th><th>p90</th><th>szórás (p90−med)</th><th>minta</th></tr>
-      <tbody id="tabla"><tr><td colspan="5" class="halk">betöltés…</td></tr></tbody>
-    </table>
-  </div>
-
-  <script>
-    import { loadOverview, loadRoutes, mpPerc, medClass } from '../lib/api';
-
-    async function frissit() {
-      const [d, routes] = await Promise.all([loadOverview(), loadRoutes()]);
-      const nev = (id: string) => routes[id]?.short ?? id;
-      const top = d.top_kesettek;
-      document.getElementById('e-n')!.textContent = String(top.reduce((s, l) => s + l.n, 0));
-      document.getElementById('e-atlag')!.textContent = mpPerc(Math.round(top.reduce((s, l) => s + l.avg * l.n, 0) / Math.max(1, top.reduce((s, l) => s + l.n, 0))));
-      document.getElementById('e-p90')!.textContent = mpPerc(Math.round(top.reduce((s, l) => s + l.p90, 0) / Math.max(1, top.length)));
-      document.getElementById('e-late')!.textContent = `${d.kpis.kesesben} / ${d.kpis.jaratok_szama}`;
-      document.getElementById('e-perc')!.textContent = d.perc ? `(${d.perc} UTC)` : '';
-
-      document.getElementById('tabla')!.innerHTML = top.map((l) =>
-        `<tr><td><a href="/vonal/?r=${l.route}">${nev(l.route)}</a></td><td class="${medClass(l.med)}">${mpPerc(l.med)}</td>` +
-        `<td>${mpPerc(l.p90)}</td><td class="${l.p90 - l.med >= 300 ? 'rossz' : ''}">${mpPerc(l.p90 - l.med)}</td><td class="halk">${l.n}</td></tr>`
-      ).join('');
-    }
-    frissit().catch(() => {
-      document.getElementById('tabla')!.innerHTML = '<tr><td colspan="5" class="halk">az API nem érhető el</td></tr>';
-    });
-    setInterval(() => frissit().catch(() => {}), 60000);
-  </script>
-</Base>
+<Analysis lang="hu" />

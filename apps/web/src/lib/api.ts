@@ -93,8 +93,5 @@ export async function loadLine(route: string): Promise<{ hours: LineHour[]; days
   return r.json();
 }
 
-export const mpPerc = (mp: number): string =>
-  mp >= 600 ? `${Math.round(mp / 60)} perc` : `${mp} mp`;
-
 export const medClass = (med: number): string =>
   med >= 300 ? 'rossz' : med >= 60 ? 'kozepes' : '';

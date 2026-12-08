@@ -1,0 +1,79 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+// Prózás oldal: a két nyelv külön blokkban, nem szótárban.
+const { lang } = Astro.props as { lang: Lang };
+---
+
+<Base title={lang === 'en' ? 'Features' : 'Funkciók'} lang={lang} page="features">
+  {lang === 'hu' ? (
+    <Fragment>
+  <p class="alcim">Amit a v3 tud – és ami még úton van.</p>
+
+  <h2>Élő és működő</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>Percenkénti gyűjtés</b> a BKK három GTFS-RT feedjéből (TripUpdates, VehiclePositions, Alerts), kétszintű deduplikációval, 3 óra nyers retencióval.</li>
+      <li><b>Késésszámítás</b> a v2 módszerével: becsült − menetrendi indulás; a BKK nem küldi a delay mezőt, a menetrendi horgonyt a realcity kiterjesztésből és a statikus GTFS-ből (napi artifact, 99%+ feloldás) vesszük.</li>
+      <li><b>Perc / óra / nap aggregálás</b> D1-ben, kötegelt írással (a free tier napi íráskvótájának ~30%-án).</li>
+      <li><b>Üzemidő-bizonyítás</b>: percenkénti heartbeat, ezredmásodperc-pontosan – lásd az <a href="/adatminoseg/">Adatminőség</a> oldalt.</li>
+      <li><b>9 oldal</b>: áttekintő, vonal, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, funkciók.</li>
+    </ul>
+  </div>
+
+  <h2>Úton (fázis 5)</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>AI-asszisztens</b> (Groq, per-IP napi limittel) – a v2 chatjének portja.</li>
+      <li><b>Napi digest + ntfy push</b> – reggeli összefoglaló a legkésőbb lévő viszonylatokról.</li>
+      <li><b>Riasztás-tábla</b> – a feedbeli alertek strukturált naplózása (most csak a legutóbbi NEW percből látszanak).</li>
+      <li><b>API-egészség probe</b> (BKK/Groq/ntfy státusz).</li>
+    </ul>
+  </div>
+
+  <h2>Infrastruktúra</h2>
+  <div class="kartya">
+    <ul>
+      <li>Minden a Cloudflare <b>free tieren</b>: Workers (1 cron-multiplexer), D1, KV, Static Assets – <b>fizetési mód nélkül</b>, a havi költség fizikailag $0.</li>
+      <li>A statikus GTFS artifacteket a GitLab CI építi éjjel (napi szűrés: 284 ezer → ~40 ezer járat, 5,6 MB bináris), tárolás META KV-ben, 7 napos TTL.</li>
+      <li>A decoder CPU-guarddal szeletel: a 10 ms-os free tier limitet nem lépi át, a maradék parse a következő perces invocationben folytatódik.</li>
+    </ul>
+  </div>
+    </Fragment>
+  ) : (
+    <Fragment>
+  <p class="alcim">What v3 does – and what is still on the way.</p>
+
+  <h2>Live and working</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>Collection every minute</b> from BKK’s three GTFS-RT feeds (TripUpdates, VehiclePositions, Alerts), with two-level deduplication and 3 hours of raw retention.</li>
+      <li><b>Delay calculation</b> using the v2 method: estimated minus scheduled departure. BKK does not send the delay field, so the scheduled anchor comes from the realcity extension and the static GTFS (daily artifact, 99%+ resolved).</li>
+      <li><b>Minute / hour / day aggregation</b> in D1 with batched writes (about 30% of the free tier’s daily write quota).</li>
+      <li><b>Proof of uptime</b>: a heartbeat every minute, to the millisecond – see the <a href="/en/data-quality/">Data quality</a> page.</li>
+      <li><b>9 pages</b>: overview, line, map, analysis, compare, calendar, data quality, 3 days at once, features.</li>
+    </ul>
+  </div>
+
+  <h2>On the way (phase 5)</h2>
+  <div class="kartya">
+    <ul>
+      <li><b>AI assistant</b> (Groq, with a daily per-IP limit) – a port of the v2 chat.</li>
+      <li><b>Daily digest + ntfy push</b> – a morning summary of the most delayed lines.</li>
+      <li><b>Alert table</b> – structured logging of the alerts in the feed (currently they are only visible from the latest NEW minute).</li>
+      <li><b>API health probe</b> (BKK/Groq/ntfy status).</li>
+    </ul>
+  </div>
+
+  <h2>Infrastructure</h2>
+  <div class="kartya">
+    <ul>
+      <li>Everything runs on the Cloudflare <b>free tier</b>: Workers (one cron multiplexer), D1, KV, Static Assets – <b>with no payment method</b>, so the monthly cost is physically $0.</li>
+      <li>The static GTFS artifacts are built nightly by GitLab CI (daily filtering: 284,000 → ~40,000 trips, 5.6 MB binary), stored in META KV with a 7-day TTL.</li>
+      <li>The decoder slices its work with a CPU guard: it never exceeds the 10 ms free-tier limit, and the rest of the parse continues in the next minute’s invocation.</li>
+    </ul>
+  </div>
+    </Fragment>
+  )}
+</Base>

@@ -1,0 +1,102 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'AI-asszisztens',
+    lead: 'Kérdezz a budapesti késéshelyzetről – a Groq-on futó modell a gyűjtő aktuális percének adataival válaszol. Napi limit: 30 kérés/IP (a free kvóta védelmében).',
+    hello: 'Üdv! Melyik viszonylat érdekel? Pl.: „Miért késik a 67-es?" vagy „Melyik a legkésőbb lévő vonal most?"',
+    placeholder: 'Írj ide…',
+    send: 'Küldés',
+    input: 'Kérdés',
+  },
+  en: {
+    title: 'AI assistant',
+    lead: 'Ask about delays in Budapest – the model running on Groq answers using the collector’s data for the current minute. Daily limit: 30 requests per IP (to protect the free quota).',
+    hello: 'Hello! Which line are you interested in? For example: “Why is line 67 late?” or “Which line is the most delayed right now?”',
+    placeholder: 'Type here…',
+    send: 'Send',
+    input: 'Question',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="assistant">
+  <p class="alcim">{T.lead}</p>
+
+  <div class="kartya" id="chat" style="min-height:320px; max-height:50vh; overflow-y:auto;">
+    <p class="halk">{T.hello}</p>
+  </div>
+
+  <p style="display:flex; gap:.5rem; margin-top:.7rem;">
+    <input id="bemenet" class="gomb" style="flex:1; padding:.55rem .9rem;" placeholder={T.placeholder} aria-label={T.input} autocomplete="off" />
+    <button id="kuldes" class="gomb">{T.send}</button>
+  </p>
+  <p class="halk" id="statusz"></p>
+
+  <script>
+    import { t, lang } from '../lib/i18n';
+    import type { ClientKey } from '../i18n/client';
+
+    const chat = document.getElementById('chat')!;
+    const bemenet = document.getElementById('bemenet') as HTMLInputElement;
+    const statusz = document.getElementById('statusz')!;
+    const uzenetek: Array<{ role: string; content: string }> = [];
+
+    // Az /api/ai hibakódjai → helyi szöveg (a szerveroldali `error` csak tartalék).
+    const HIBAKOD: Record<string, ClientKey> = {
+      not_configured: 'aiNotConfigured',
+      ip_limit: 'aiIpLimit',
+      global_limit: 'aiGlobalLimit',
+      bad_messages: 'aiBadMessages',
+      bad_json: 'aiBadJson',
+      upstream_error: 'aiUpstreamError',
+      upstream_unavailable: 'aiUpstreamUnavailable',
+    };
+
+    function buborek(szerep: string, szoveg: string): void {
+      const d = document.createElement('div');
+      d.style.margin = '0.6rem 0';
+      d.innerHTML = `<div class="halk" style="margin-bottom:2px">${szerep}</div><div>${szoveg.replace(/\n/g, '<br>')}</div>`;
+      chat.appendChild(d);
+      chat.scrollTop = chat.scrollHeight;
+    }
+
+    async function kuldes(): Promise<void> {
+      const szoveg = bemenet.value.trim();
+      if (!szoveg) return;
+      bemenet.value = '';
+      buborek(t('you'), szoveg);
+      uzenetek.push({ role: 'user', content: szoveg });
+      statusz.textContent = t('thinking');
+      try {
+        const r = await fetch('/api/ai', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ messages: uzenetek, lang }),
+        });
+        const d = await r.json();
+        if (!r.ok) {
+          const kulcs = HIBAKOD[d.code as string];
+          buborek(t('assistant'), `⚠️ ${kulcs ? t(kulcs, { status: d.status ?? r.status }) : (d.error ?? t('error'))}`);
+          uzenetek.pop();
+        } else {
+          buborek(t('assistant'), d.reply);
+          uzenetek.push({ role: 'assistant', content: d.reply });
+        }
+        statusz.textContent = t('sentN', { n: uzenetek.filter((m) => m.role === 'user').length });
+      } catch {
+        buborek(t('assistant'), `⚠️ ${t('netError')}`);
+        uzenetek.pop();
+        statusz.textContent = '';
+      }
+    }
+
+    document.getElementById('kuldes')!.addEventListener('click', () => kuldes());
+    bemenet.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') kuldes();
+    });
+  </script>
+</Base>

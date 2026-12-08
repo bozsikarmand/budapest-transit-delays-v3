@@ -1,0 +1,60 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Naptár',
+    lead: 'Viszonylatonkénti napi mutatók a line_day táblából (a teljesítmény-percek alapján).',
+    loadingRoutes: 'viszonylat betöltése…',
+    cols: ['nap', 'medián', 'átlag', 'p90', 'maximum', '≥5 perc'],
+    pick: 'válassz viszonylatot',
+  },
+  en: {
+    title: 'Calendar',
+    lead: 'Daily figures per line from the line_day table (based on the per-minute performance data).',
+    loadingRoutes: 'loading lines…',
+    cols: ['day', 'median', 'mean', 'p90', 'maximum', '≥5 min'],
+    pick: 'choose a line',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="calendar">
+  <p class="alcim">{T.lead}</p>
+
+  <p><select id="valaszto" class="gomb"><option value="">{T.loadingRoutes}</option></select></p>
+  <div class="kartya">
+    <table>
+      <tr>{T.cols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="tabla"><tr><td colspan="6" class="halk">{T.pick}</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    import { loadRoutes, loadLine, medClass } from '../lib/api';
+    import { t, mpPerc, fmtNum, fmtDay } from '../lib/i18n';
+
+    const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
+
+    async function init() {
+      const routes = await loadRoutes();
+      const ids = Object.keys(routes).sort((a, b) => (routes[a].short || a).localeCompare(routes[b].short || b, 'hu'));
+      valaszto.innerHTML = ids.map((id) => `<option value="${id}">${routes[id].short || id}</option>`).join('');
+      valaszto.value = ids.find((i) => routes[i].type === 1) ?? ids[0];
+      await mutat();
+    }
+
+    async function mutat() {
+      const { days } = await loadLine(valaszto.value);
+      document.getElementById('tabla')!.innerHTML = days.map((d) =>
+        `<tr><td>${fmtDay(d.day)}</td><td class="${medClass(d.med)}">${mpPerc(d.med)}</td><td>${mpPerc(d.avg)}</td>` +
+        `<td>${mpPerc(d.p90)}</td><td>${mpPerc(d.max)}</td><td>${t('count', { n: fmtNum(d.late) })}</td></tr>`
+      ).join('') || `<tr><td colspan="6" class="halk">${t('notEnoughDays')}</td></tr>`;
+    }
+
+    valaszto.addEventListener('change', () => mutat().catch(() => {}));
+    init().catch(() => {});
+  </script>
+</Base>

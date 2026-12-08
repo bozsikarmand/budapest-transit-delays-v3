@@ -1,38 +1,48 @@
 ---
-// Alap elrendezés: oldalsáv-navigáció a 9 oldalhoz (Mintlify-jellegű sötét téma).
+// Alap elrendezés: oldalsáv-navigáció a 11 oldalhoz (Mintlify-jellegű sötét téma),
+// kétnyelvű (hu: régi URL-ek, en: /en/ alatt). A nyelvet és az oldalkulcsot a nézet adja.
+import { NAV, ROUTES, SITE, LOCALE, type Lang, type PageKey } from '../i18n/site';
+import { CLIENT } from '../i18n/client';
+
 interface Props {
   title: string;
+  lang?: Lang;
+  /** Az oldal kulcsa: ebből jön a nyelvváltó és a hreflang-alternatívák. */
+  page: PageKey;
   description?: string;
   /** MDX oldalakhoz: a slotot .mdx stílusú tördelésbe csomagolja. */
   prose?: boolean;
 }
-const { title, description = 'Budapesti közösségi közlekedés késésfigyelője – percenként friss adatok a BKK GTFS-RT feedjeiből, a Cloudflare free tieren.', prose = false } = Astro.props;
+const { title, lang = 'hu', page, prose = false } = Astro.props;
+const site = SITE[lang];
+const description = Astro.props.description ?? site.description;
+const other: Lang = lang === 'hu' ? 'en' : 'hu';
+const abs = (path: string): string => new URL(path, Astro.site).href;
 
-const NAV = [
-  { href: '/', label: 'Áttekintő', icon: '⌂' },
-  { href: '/vonal/', label: 'Vonal részletesen', icon: '𝌆' },
-  { href: '/terkep/', label: 'Térkép', icon: '◎' },
-  { href: '/elemzes/', label: 'Elemzés', icon: '∿' },
-  { href: '/osszehasonlitas/', label: 'Összehasonlítás', icon: '⇄' },
-  { href: '/naptar/', label: 'Naptár', icon: '▦' },
-  { href: '/adatminoseg/', label: 'Adatminőség', icon: '✓' },
-  { href: '/haromnap/', label: '3 nap egyben', icon: '≋' },
-  { href: '/asszisztens/', label: 'AI-asszisztens', icon: '✦' },
-  { href: '/funkciok/', label: 'Funkciók', icon: '⚙' },
-  { href: '/modszertan/', label: 'Módszertan (MDX)', icon: '✎' },
-];
 const current = Astro.url.pathname;
 const isActive = (href: string): boolean =>
-  href === '/' ? current === '/' : current.startsWith(href);
+  href === ROUTES.overview[lang] ? current === href || current === href.replace(/\/$/, '') : current.startsWith(href);
+
+// A kliens-szkriptek ebből olvassák a szövegeket (lib/i18n.ts) – statikus, build-időben kerül be.
+const i18nJson = JSON.stringify({
+  lang,
+  locale: LOCALE[lang],
+  routes: Object.fromEntries(Object.entries(ROUTES).map(([k, v]) => [k, v[lang]])),
+  s: CLIENT[lang],
+}).replace(/</g, '\\u003c');
 ---
 
 <!doctype html>
-<html lang="hu">
+<html lang={lang}>
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="description" content={description} />
-  <title>{title} · Késésfigyelő v3</title>
+  <title>{title} · {site.titleSuffix}</title>
+  <link rel="canonical" href={abs(ROUTES[page][lang])} />
+  <link rel="alternate" hreflang="hu" href={abs(ROUTES[page].hu)} />
+  <link rel="alternate" hreflang="en" href={abs(ROUTES[page].en)} />
+  <link rel="alternate" hreflang="x-default" href={abs(ROUTES[page].hu)} />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚍</text></svg>" />
   <style is:global>
     :root {
@@ -83,6 +93,11 @@ const isActive = (href: string): boolean =>
     }
     .oldalsav nav a:hover { background: var(--bg-emelkedett); text-decoration: none; color: var(--szoveg); }
     .oldalsav nav a.aktiv { background: var(--bg-emelkedett); color: var(--szoveg); font-weight: 600; }
+    .oldalsav .logo-link { color: var(--szoveg); }
+    .oldalsav .logo-link:hover { text-decoration: none; }
+    .oldalsav .alcim-logo { font-size: 0.8rem; font-weight: 400; margin-top: 0.2rem; }
+    .oldalsav .nyelv { padding: 0 0.6rem 0.8rem; font-size: 0.85rem; }
+    .oldalsav .nyelv a { border: 1px solid var(--szegely); border-radius: 6px; padding: 0.15rem 0.55rem; }
     .oldalsav .lablec { margin-top: 2rem; padding: 0 0.6rem; font-size: 0.78rem; color: var(--szoveg-halk); }
 
     /* Tartalom */
@@ -142,15 +157,21 @@ const isActive = (href: string): boolean =>
 </head>
 <body>
   <aside class="oldalsav">
-    <div class="logo">🚍 Késésfigyelő <span class="halk">v3</span></div>
+    <div class="logo">
+      <a href={ROUTES.overview[lang]} class="logo-link">🚍 {site.brand} <span class="halk">v3</span></a>
+      {site.descriptor && <div class="halk alcim-logo">{site.descriptor}</div>}
+    </div>
+    <div class="nyelv">
+      <a href={ROUTES[page][other]} hreflang={other} lang={other} title={site.switchTitle} data-nyelvvalto>{site.switchLabel}</a>
+    </div>
     <nav>
       {NAV.map((i) => (
-        <a href={i.href} class={isActive(i.href) ? 'aktiv' : ''}><span>{i.icon}</span>{i.label}</a>
+        <a href={ROUTES[i.key][lang]} class={isActive(ROUTES[i.key][lang]) ? 'aktiv' : ''}><span>{i.icon}</span>{i.label[lang]}</a>
       ))}
     </nav>
     <div class="lablec">
-      Adat: BKK OpenData (CC BY 4.0)<br />
-      Percenként gyűjtve · Cloudflare free tier<br />
+      {site.footer[0]}<br />
+      {site.footer[1]}<br />
       <a href="/api/status">/api/status</a> · <a href="/healthz">/healthz</a>
     </div>
   </aside>
@@ -158,5 +179,10 @@ const isActive = (href: string): boolean =>
     <h1>{title}</h1>
     {prose ? <div class="mdx"><slot /></div> : <slot />}
   </main>
+  <script type="application/json" id="i18n" set:html={i18nJson} />
+  {/* Nyelvváltáskor a lekérdezés (pl. ?r=…) is megmarad. */}
+  <script is:inline>
+    document.querySelectorAll('[data-nyelvvalto]').forEach(function (a) { a.href += location.search; });
+  </script>
 </body>
 </html>

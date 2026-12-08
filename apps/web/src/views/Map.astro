@@ -1,0 +1,66 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Térkép',
+    lead: 'Élő járműpozíciók a legfrissebb percből (frissül 30 mp-ként). A szürke pont olyan jármű, amelyikhez a feed nem adott viszonylatot (depó/parkoló).',
+    loading: 'betöltés…',
+    note: 'Tégla: a pontok a GTFS-RT VehiclePositions feed alapján, a kérdéses perc <code>latest:vp</code> KV-állapotából.',
+  },
+  en: {
+    title: 'Map',
+    lead: 'Live vehicle positions from the latest minute (refreshed every 30 s). A grey dot is a vehicle for which the feed gave no line (depot or layover).',
+    loading: 'loading…',
+    note: 'Source: the dots come from the GTFS-RT VehiclePositions feed, read from the <code>latest:vp</code> KV state of that minute.',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="map">
+  <p class="alcim">{T.lead}</p>
+
+  <p class="halk" id="allapot">{T.loading}</p>
+  <div id="terkep"></div>
+  <p class="halk tobblet" set:html={T.note} />
+
+  <style is:global>
+    /* Sötét térkép kulcs nélkül: OSM csempék színskálájának invertálása
+       (a Leaflet runtime hozza létre az elemeket – globális stílus kell) */
+    .leaflet-tile-pane { filter: invert(1) hue-rotate(180deg) brightness(0.9) contrast(0.9); }
+  </style>
+  <script>
+    import L from 'leaflet';
+    import 'leaflet/dist/leaflet.css';
+    import { loadMap } from '../lib/mapdata';
+    import { t, fmtNum } from '../lib/i18n';
+
+    const map = L.map('terkep', { center: [47.4979, 19.0402], zoom: 12 });
+    L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+      attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>', maxZoom: 19,
+    }).addTo(map);
+
+    let reteg = L.layerGroup().addTo(map);
+
+    async function frissit() {
+      const { perc, vehicles, routes } = await loadMap();
+      document.getElementById('allapot')!.textContent = perc
+        ? t('mapStatus', { perc, n: fmtNum(vehicles.length) }, vehicles.length)
+        : t('mapNone');
+      reteg.clearLayers();
+      for (const v of vehicles) {
+        const info = routes[v.route];
+        const szin = v.route && info?.color ? `#${info.color}` : '#6e7681';
+        L.circleMarker([v.lat, v.lon], {
+          radius: 5, color: szin, fillColor: szin, fillOpacity: 0.85, weight: 1,
+        }).bindTooltip(`${info?.short ?? (v.route || t('unknown'))} <span style="opacity:.7">(${v.vid})</span>`).addTo(reteg);
+      }
+    }
+    frissit().catch(() => {
+      document.getElementById('allapot')!.textContent = t('loadError');
+    });
+    setInterval(() => frissit().catch(() => {}), 30000);
+  </script>
+</Base>

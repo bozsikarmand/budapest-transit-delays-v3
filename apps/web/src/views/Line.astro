@@ -1,0 +1,134 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Vonal részletesen',
+    lead: 'Viszonylatonkénti órai késés, megállónkénti halmozódás és többnapos nézet.',
+    loadingRoutes: 'viszonylat betöltése…',
+    today: 'Ma (perces, élő)',
+    hourly: 'Óránkénti késés (legutóbbi napok)',
+    stops: 'Megállónkénti halmozódás (legutóbbi óra top megállói)',
+    stopCols: ['megálló', 'összesített késés', 'megfigyelés'],
+    pick: 'válassz viszonylatot',
+    daily: 'Napi bontás',
+    dayCols: ['nap', 'medián', 'átlag', 'p90', '≥5 perc', 'statikus feloldás'],
+  },
+  en: {
+    title: 'Line details',
+    lead: 'Hourly delay per line, delay build-up by stop and a multi-day view.',
+    loadingRoutes: 'loading lines…',
+    today: 'Today (per minute, live)',
+    hourly: 'Delay by hour (recent days)',
+    stops: 'Delay build-up by stop (top stops in the latest hour)',
+    stopCols: ['stop', 'accumulated delay', 'observations'],
+    pick: 'choose a line',
+    daily: 'Daily breakdown',
+    dayCols: ['day', 'median', 'mean', 'p90', '≥5 min', 'static resolution'],
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="line">
+  <p class="alcim">{T.lead}</p>
+
+  <p><select id="valaszto" class="gomb"><option value="">{T.loadingRoutes}</option></select>
+     <span class="halk" id="vonal-nev"></span></p>
+
+  <h2>{T.today}</h2>
+  <div class="kartya" style="height:220px"><canvas id="perces"></canvas></div>
+
+  <h2>{T.hourly}</h2>
+  <div class="kartya" style="height:260px"><canvas id="oras"></canvas></div>
+
+  <h2>{T.stops}</h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.stopCols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="stop-tabla"><tr><td colspan="3" class="halk">{T.pick}</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>{T.daily}</h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.dayCols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="nap-tabla"><tr><td colspan="6" class="halk">—</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    import { loadRoutes, loadLine, medClass } from '../lib/api';
+    import { Chart, darkOpts, lineDataset } from '../lib/chart';
+    import { t, mpPerc, fmtNum, fmtDay } from '../lib/i18n';
+
+    const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
+    let chart: Chart | null = null;
+    let percesChart: Chart | null = null;
+
+    async function init() {
+      const routes = await loadRoutes();
+      const ids = Object.keys(routes).sort((a, b) => (routes[a].short || a).localeCompare(routes[b].short || b, 'hu'));
+      valaszto.innerHTML = ids.map((id) => `<option value="${id}">${routes[id].short || id} – ${routes[id].long || ''}</option>`).join('');
+      const keresett = new URLSearchParams(location.search).get('r');
+      valaszto.value = keresett && routes[keresett] ? keresett : (ids.find((id) => routes[id].type === 1) ?? ids[0]);
+      await mutat();
+    }
+
+    async function mutat() {
+      const route = valaszto.value;
+      if (!route) return;
+      const routes = await loadRoutes();
+      document.getElementById('vonal-nev')!.textContent = routes[route]?.long ?? '';
+      const { hours, days, minutes } = await loadLine(route);
+
+      // Ma (perces, élő) – az aktuális percig
+      const pLabels = minutes.map((m) => m.t);
+      const pData = minutes.map((m) => m.med);
+      if (percesChart) percesChart.destroy();
+      percesChart = new Chart(document.getElementById('perces') as HTMLCanvasElement, {
+        type: 'line',
+        data: { labels: pLabels, datasets: [{ ...lineDataset(t('minuteMedian'), '#e6edf3', true), data: pData, spanGaps: false, borderWidth: 1.5 }] },
+        options: { ...darkOpts, scales: { ...darkOpts.scales, x: { ...darkOpts.scales.x, ticks: { color: '#8b949e', maxTicksLimit: 16 } } } },
+      });
+
+      // óránkénti: az utolsó rendelkezésre álló nap(ok)
+      const napok = [...new Set(hours.map((h) => h.day))].sort().slice(-3);
+      const labels = hours.filter((h) => h.day === napok[napok.length - 1]).map((h) => `${String(h.hour).padStart(2, '0')}`);
+      const szinek = ['#58a6ff', '#d29922', '#3fb950'];
+      const datasets = napok.map((nap, i) => ({
+        ...lineDataset(fmtDay(nap), szinek[i % szinek.length]),
+        data: hours.filter((h) => h.day === nap).map((h) => h.med),
+      }));
+      if (chart) chart.destroy();
+      chart = new Chart(document.getElementById('oras') as HTMLCanvasElement, {
+        type: 'line',
+        data: { labels, datasets },
+        options: { ...darkOpts, plugins: { ...darkOpts.plugins, legend: { display: true, labels: { color: '#8b949e' } } } },
+      });
+
+      // top megállók a legutolsó órából, amiből van adat (a megállónév BKK-adat)
+      const utolsoOra = hours.find((h) => h.stops.length > 0);
+      document.getElementById('stop-tabla')!.innerHTML = utolsoOra
+        ? utolsoOra.stops.slice(0, 15).map((s) =>
+            `<tr><td>${s.name ?? s.stop}</td><td>${mpPerc(Math.round(s.sum / Math.max(1, s.n)))} <span class="halk">(Σ ${mpPerc(s.sum)})</span></td><td class="halk">${t('count', { n: fmtNum(s.n) })}</td></tr>`
+          ).join('')
+        : `<tr><td colspan="3" class="halk">${t('noStopObs')}</td></tr>`;
+
+      document.getElementById('nap-tabla')!.innerHTML = days.slice(0, 14).map((d) =>
+        `<tr><td>${fmtDay(d.day)}</td><td class="${medClass(d.med)}">${mpPerc(d.med)}</td><td>${mpPerc(d.avg)}</td>` +
+        `<td>${mpPerc(d.p90)}</td><td>${t('count', { n: fmtNum(d.late) })}</td><td class="halk">${fmtNum(d.res_n)}/${fmtNum(d.n)}</td></tr>`
+      ).join('') || `<tr><td colspan="6" class="halk">${t('noDaily')}</td></tr>`;
+    }
+
+    valaszto.addEventListener('change', () => {
+      history.replaceState(null, '', `?r=${valaszto.value}`);
+      mutat().catch(() => {});
+    });
+    init().catch(() => {
+      document.getElementById('stop-tabla')!.innerHTML = `<tr><td colspan="3" class="halk">${t('loadError')}</td></tr>`;
+    });
+  </script>
+</Base>

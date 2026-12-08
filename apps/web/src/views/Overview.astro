@@ -1,0 +1,122 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Áttekintő',
+    lead: 'Percenkénti gyűjtés a teljes budapesti hálózatról – KPI-k, napi alakulás, legkésőbb lévő viszonylatok.',
+    kMed: 'hálózati medián késés',
+    kWorst: 'legkésőbb',
+    kBest: 'legpontosabb',
+    kVeh: 'jármű a hálózaton',
+    kUptime: 'üzemidő (24 h)',
+    trend: 'Napi alakulás (órai hálózati medián)',
+    top: 'Legkésőbb lévő viszonylatok',
+    cols: ['viszonylat', 'medián', 'átlag', 'p90', '≥5 perc', 'minta'],
+    alerts: 'Riasztások a feedben',
+    loading: 'betöltés…',
+  },
+  en: {
+    title: 'Overview',
+    lead: 'Collected every minute across the whole Budapest network – key figures, today’s trend and the most delayed lines.',
+    kMed: 'network median delay',
+    kWorst: 'most delayed',
+    kBest: 'most punctual',
+    kVeh: 'vehicles in service',
+    kUptime: 'uptime (24 h)',
+    trend: 'Today’s trend (hourly network median)',
+    top: 'Most delayed lines',
+    cols: ['line', 'median', 'mean', 'p90', '≥5 min', 'sample'],
+    alerts: 'Alerts in the feed',
+    loading: 'loading…',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="overview">
+  <p class="alcim">{T.lead}</p>
+
+  <div class="kartyak">
+    <div class="kartya"><div class="szam" id="k-med">…</div><div class="cimke">{T.kMed}</div></div>
+    <div class="kartya"><div class="szam rossz" id="k-rossz">…</div><div class="cimke" id="k-rossz-c">{T.kWorst}</div></div>
+    <div class="kartya"><div class="szam jo" id="k-jo">…</div><div class="cimke" id="k-jo-c">{T.kBest}</div></div>
+    <div class="kartya"><div class="szam" id="k-jarmu">…</div><div class="cimke">{T.kVeh}</div></div>
+    <div class="kartya"><div class="szam" id="k-uzem">…</div><div class="cimke">{T.kUptime}</div></div>
+  </div>
+
+  <h2>{T.trend}</h2>
+  <div class="kartya" style="height:260px"><canvas id="trend"></canvas></div>
+
+  <h2>{T.top} <span class="halk" id="perc-cimke"></span></h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.cols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="top-tabla"><tr><td colspan="6" class="halk">{T.loading}</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>{T.alerts}</h2>
+  <div class="kartya" id="riasztasok"><span class="halk">{T.loading}</span></div>
+
+  <script>
+    import { loadOverview, loadRoutes, medClass } from '../lib/api';
+    import { Chart, darkOpts, lineDataset } from '../lib/chart';
+    import { t, route, mpPerc, fmtNum, fmtDayTime, fmtMonthDayHour } from '../lib/i18n';
+
+    let chart: Chart | null = null;
+
+    async function frissit() {
+      const [d, routes] = await Promise.all([loadOverview(), loadRoutes()]);
+      const nev = (id: string) => routes[id]?.short ?? id;
+
+      document.getElementById('k-med')!.textContent = d.kpis.halozati_med != null ? mpPerc(d.kpis.halozati_med) : '–';
+      document.getElementById('k-rossz')!.textContent = d.kpis.legrosszabb ? mpPerc(d.kpis.legrosszabb.med) : '–';
+      document.getElementById('k-rossz-c')!.textContent = d.kpis.legrosszabb ? t('worstOf', { r: nev(d.kpis.legrosszabb.route) }) : t('worst');
+      document.getElementById('k-jo')!.textContent = d.kpis.legjobb ? mpPerc(d.kpis.legjobb.med) : '–';
+      document.getElementById('k-jo-c')!.textContent = d.kpis.legjobb ? t('bestOf', { r: nev(d.kpis.legjobb.route) }) : t('best');
+      document.getElementById('k-jarmu')!.textContent = fmtNum(d.kpis.jarmuvek);
+      document.getElementById('k-uzem')!.textContent = d.uptime != null ? `${d.uptime}%` : '–';
+      document.getElementById('perc-cimke')!.textContent = d.perc ? `(${d.perc} UTC)` : '';
+
+      const tb = document.getElementById('top-tabla')!;
+      tb.innerHTML = d.top_kesettek.map((l) =>
+        `<tr><td><a href="${route('line')}?r=${l.route}">${nev(l.route)}</a></td>` +
+        `<td class="${medClass(l.med)}">${mpPerc(l.med)}</td><td>${mpPerc(l.avg)}</td>` +
+        `<td>${mpPerc(l.p90)}</td><td>${t('count', { n: fmtNum(l.late) })}</td><td class="halk">${t('vehiclesN', { n: fmtNum(l.n) }, l.n)}</td></tr>`
+      ).join('');
+
+      const ri = document.getElementById('riasztasok')!;
+      try {
+        const ra = await fetch('/api/alerts');
+        const alertak: Array<{ seen_at: string; header: string; routes: string[] }> = ra.ok ? await ra.json() : [];
+        // A riasztás szövege BKK-adat (a feed magyar fordítása) – nem fordítjuk.
+        ri.innerHTML = alertak.length > 0
+          ? '<ul>' + alertak.slice(0, 10).map((a) =>
+              `<li><span lang="hu">${a.header}</span> <span class="halk">(${(a.routes ?? []).map(nev).join(', ') || t('na')} · ${fmtDayTime(a.seen_at.replace(' ', 'T'))})</span></li>`).join('') + '</ul>'
+          : `<span class="halk">${t('noAlerts')}</span>`;
+      } catch {
+        ri.innerHTML = `<span class="halk">${t('alertsDown')}</span>`;
+      }
+
+      const labels = d.trend.map((x) => fmtMonthDayHour(x.ora.slice(5)));
+      const adat = d.trend.map((x) => x.med);
+      if (chart) {
+        chart.data.labels = labels;
+        chart.data.datasets[0].data = adat;
+        chart.update('none');
+      } else {
+        chart = new Chart(document.getElementById('trend') as HTMLCanvasElement, {
+          type: 'line',
+          data: { labels, datasets: [{ ...lineDataset(t('median'), '#58a6ff', true), data: adat }] },
+          options: { ...darkOpts, scales: { ...darkOpts.scales, y: { ...darkOpts.scales.y, title: { display: true, text: t('axisSec'), color: '#8b949e' } } } },
+        });
+      }
+    }
+    frissit().catch(() => {
+      document.getElementById('top-tabla')!.innerHTML = `<tr><td colspan="6" class="halk">${t('apiDown')}</td></tr>`;
+    });
+    setInterval(() => frissit().catch(() => {}), 60000);
+  </script>
+</Base>

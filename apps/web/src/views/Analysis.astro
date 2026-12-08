@@ -1,0 +1,74 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Elemzés',
+    lead: 'A hálózat késéseloszlása a legutóbbi percben – mennyire széles a szórás, hol a domináns tartomány.',
+    kN: 'minta (jármű)',
+    kAvg: 'átlagos átlagkésés',
+    kP90: 'átlagos p90',
+    kLate: 'viszonylat ≥5 perccel',
+    spread: 'Viszonylatonkénti szórás (medián vs. p90)',
+    cols: ['viszonylat', 'medián', 'p90', 'szórás (p90−med)', 'minta'],
+    loading: 'betöltés…',
+  },
+  en: {
+    title: 'Analysis',
+    lead: 'Delay distribution across the network in the latest minute – how wide the spread is and where most values fall.',
+    kN: 'sample (vehicles)',
+    kAvg: 'weighted mean delay',
+    kP90: 'mean p90',
+    kLate: 'lines with ≥5 min delay',
+    spread: 'Spread by line (median vs. p90)',
+    cols: ['line', 'median', 'p90', 'spread (p90−median)', 'sample'],
+    loading: 'loading…',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="analysis">
+  <p class="alcim">{T.lead}</p>
+
+  <div class="kartyak">
+    <div class="kartya"><div class="szam" id="e-n">…</div><div class="cimke">{T.kN}</div></div>
+    <div class="kartya"><div class="szam" id="e-atlag">…</div><div class="cimke">{T.kAvg}</div></div>
+    <div class="kartya"><div class="szam" id="e-p90">…</div><div class="cimke">{T.kP90}</div></div>
+    <div class="kartya"><div class="szam rossz" id="e-late">…</div><div class="cimke">{T.kLate}</div></div>
+  </div>
+
+  <h2>{T.spread} <span class="halk" id="e-perc"></span></h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.cols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="tabla"><tr><td colspan="5" class="halk">{T.loading}</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    import { loadOverview, loadRoutes, medClass } from '../lib/api';
+    import { t, route, mpPerc, fmtNum } from '../lib/i18n';
+
+    async function frissit() {
+      const [d, routes] = await Promise.all([loadOverview(), loadRoutes()]);
+      const nev = (id: string) => routes[id]?.short ?? id;
+      const top = d.top_kesettek;
+      document.getElementById('e-n')!.textContent = fmtNum(top.reduce((s, l) => s + l.n, 0));
+      document.getElementById('e-atlag')!.textContent = mpPerc(Math.round(top.reduce((s, l) => s + l.avg * l.n, 0) / Math.max(1, top.reduce((s, l) => s + l.n, 0))));
+      document.getElementById('e-p90')!.textContent = mpPerc(Math.round(top.reduce((s, l) => s + l.p90, 0) / Math.max(1, top.length)));
+      document.getElementById('e-late')!.textContent = `${fmtNum(d.kpis.kesesben)} / ${fmtNum(d.kpis.jaratok_szama)}`;
+      document.getElementById('e-perc')!.textContent = d.perc ? `(${d.perc} UTC)` : '';
+
+      document.getElementById('tabla')!.innerHTML = top.map((l) =>
+        `<tr><td><a href="${route('line')}?r=${l.route}">${nev(l.route)}</a></td><td class="${medClass(l.med)}">${mpPerc(l.med)}</td>` +
+        `<td>${mpPerc(l.p90)}</td><td class="${l.p90 - l.med >= 300 ? 'rossz' : ''}">${mpPerc(l.p90 - l.med)}</td><td class="halk">${fmtNum(l.n)}</td></tr>`
+      ).join('');
+    }
+    frissit().catch(() => {
+      document.getElementById('tabla')!.innerHTML = `<tr><td colspan="5" class="halk">${t('apiDown')}</td></tr>`;
+    });
+    setInterval(() => frissit().catch(() => {}), 60000);
+  </script>
+</Base>

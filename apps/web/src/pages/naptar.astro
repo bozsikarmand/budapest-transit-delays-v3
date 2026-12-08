@@ -1,40 +1,6 @@
 ---
-import Base from '../layouts/Base.astro';
+// Vékony útvonal-fájl: a tartalom a Calendar nézetben (src/views/), mindkét nyelvhez közös.
+import Calendar from '../views/Calendar.astro';
 ---
 
-<Base title="Naptár">
-  <p class="alcim">Viszonylatonkénti napi mutatók a line_day táblából (a teljesítmény-percek alapján).</p>
-
-  <p><select id="valaszto" class="gomb"><option value="">viszonylat betöltése…</option></select></p>
-  <div class="kartya">
-    <table>
-      <tr><th>nap</th><th>medián</th><th>átlag</th><th>p90</th><th>maximum</th><th>≥5 perc</th></tr>
-      <tbody id="tabla"><tr><td colspan="6" class="halk">válassz viszonylatot</td></tr></tbody>
-    </table>
-  </div>
-
-  <script>
-    import { loadRoutes, loadLine, mpPerc, medClass } from '../lib/api';
-
-    const valaszto = document.getElementById('valaszto') as HTMLSelectElement;
-
-    async function init() {
-      const routes = await loadRoutes();
-      const ids = Object.keys(routes).sort((a, b) => (routes[a].short || a).localeCompare(routes[b].short || b, 'hu'));
-      valaszto.innerHTML = ids.map((id) => `<option value="${id}">${routes[id].short || id}</option>`).join('');
-      valaszto.value = ids.find((i) => routes[i].type === 1) ?? ids[0];
-      await mutat();
-    }
-
-    async function mutat() {
-      const { days } = await loadLine(valaszto.value);
-      document.getElementById('tabla')!.innerHTML = days.map((d) =>
-        `<tr><td>${d.day}</td><td class="${medClass(d.med)}">${mpPerc(d.med)}</td><td>${mpPerc(d.avg)}</td>` +
-        `<td>${mpPerc(d.p90)}</td><td>${mpPerc(d.max)}</td><td>${d.late} db</td></tr>`
-      ).join('') || '<tr><td colspan="6" class="halk">még nincs elég nap az adatbázisban</td></tr>';
-    }
-
-    valaszto.addEventListener('change', () => mutat().catch(() => {}));
-    init().catch(() => {});
-  </script>
-</Base>
+<Calendar lang="hu" />

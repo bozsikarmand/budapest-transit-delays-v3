@@ -1,0 +1,105 @@
+---
+import Base from '../layouts/Base.astro';
+import type { Lang } from '../i18n/site';
+
+const { lang } = Astro.props as { lang: Lang };
+const T = {
+  hu: {
+    title: 'Adatminőség',
+    lead: 'Üzemidő-bizonyítás, feed-egészség és a statikus feloldás aránya óránként.',
+    uptime: 'Üzemidő (utolsó 1440 perc)',
+    kOk: 'sikeres perc aránya',
+    kFirst: 'első perc',
+    kLast: 'utolsó perc',
+    feeds: 'Feed-állapot (utolsó 24 óra)',
+    health: 'API-egészség (utolsó 24 óra)',
+    healthCols: ['idő', 'szolgáltatás', 'állapot', 'válaszidő'],
+    resolve: 'Statikus feloldás óránként',
+    resolveCols: ['óra', 'pending járat', 'feloldva', 'arány'],
+    loading: 'betöltés…',
+  },
+  en: {
+    title: 'Data quality',
+    lead: 'Proof of uptime, feed health and the hourly share of trips resolved from the static timetable.',
+    uptime: 'Uptime (last 1440 minutes)',
+    kOk: 'share of successful minutes',
+    kFirst: 'first minute',
+    kLast: 'last minute',
+    feeds: 'Feed status (last 24 hours)',
+    health: 'API health (last 24 hours)',
+    healthCols: ['time', 'service', 'status', 'response time'],
+    resolve: 'Static resolution by hour',
+    resolveCols: ['hour', 'pending trips', 'resolved', 'share'],
+    loading: 'loading…',
+  },
+}[lang];
+---
+
+<Base title={T.title} lang={lang} page="quality">
+  <p class="alcim">{T.lead}</p>
+
+  <h2>{T.uptime}</h2>
+  <div class="kartyak">
+    <div class="kartya"><div class="szam" id="q-uzem">…</div><div class="cimke">{T.kOk}</div></div>
+    <div class="kartya"><div class="szam" id="q-elso">…</div><div class="cimke">{T.kFirst}</div></div>
+    <div class="kartya"><div class="szam" id="q-utolso">…</div><div class="cimke">{T.kLast}</div></div>
+  </div>
+
+  <h2>{T.feeds}</h2>
+  <div class="kartya" id="q-fetch"><span class="halk">{T.loading}</span></div>
+
+  <h2>{T.health}</h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.healthCols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="q-probe"><tr><td colspan="4" class="halk">{T.loading}</td></tr></tbody>
+    </table>
+  </div>
+
+  <h2>{T.resolve}</h2>
+  <div class="kartya">
+    <table>
+      <tr>{T.resolveCols.map((c) => <th>{c}</th>)}</tr>
+      <tbody id="q-resolve"><tr><td colspan="4" class="halk">{T.loading}</td></tr></tbody>
+    </table>
+  </div>
+
+  <script>
+    import { t, fmtNum, fmtDayTime, fmtMonthDayHour } from '../lib/i18n';
+
+    interface Quality {
+      uzemido_24h: { n: number; ok: number; elso: string; utolso: string } | null;
+      fetch_24h: Array<{ result: string; n: number }>;
+      feloldas: Array<{ ora: string; total: number; resolved: number; arany: number }>;
+      probe: Array<{ service: string; ok: number; latency_ms: number; error: string | null; created_at: string }>;
+    }
+
+    // A probe a D1-be magyar hibakódot ír ('nincs kulcs', 'hiba'); itt fordítjuk.
+    const probeHiba = (e: string | null): string =>
+      e === 'nincs kulcs' ? t('probeNoKey') : !e || e === 'hiba' ? t('error') : e;
+
+    async function frissit() {
+      const r = await fetch('/api/quality');
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      const d = (await r.json()) as Quality;
+      const u = d.uzemido_24h;
+      document.getElementById('q-uzem')!.textContent = u && u.n > 0 ? `${Math.round((u.ok / u.n) * 100)}% (${fmtNum(u.ok)}/${fmtNum(u.n)})` : '–';
+      document.getElementById('q-elso')!.textContent = u?.elso ? fmtDayTime(u.elso) : '–';
+      document.getElementById('q-utolso')!.textContent = u?.utolso ? fmtDayTime(u.utolso) : '–';
+      document.getElementById('q-fetch')!.innerHTML = (d.fetch_24h ?? [])
+        .map((f) => `<div>${t('fetchLine', { r: f.result, n: fmtNum(f.n) })}</div>`).join('') || `<span class="halk">${t('noData')}</span>`;
+      document.getElementById('q-probe')!.innerHTML = (d.probe ?? []).slice(0, 16).map((p) =>
+        `<tr><td class="halk">${fmtDayTime(p.created_at)}</td><td>${p.service}</td>` +
+        `<td class="${p.ok ? 'jo' : 'rossz'}">${p.ok ? 'ok' : probeHiba(p.error)}</td><td class="halk">${fmtNum(p.latency_ms)} ms</td></tr>`
+      ).join('') || `<tr><td colspan="4" class="halk">${t('noProbe')}</td></tr>`;
+      document.getElementById('q-resolve')!.innerHTML = (d.feloldas ?? []).slice().reverse().map((f) =>
+        `<tr><td>${fmtMonthDayHour(f.ora)}</td><td>${fmtNum(f.total)}</td><td>${fmtNum(f.resolved)}</td>` +
+        `<td class="${f.arany >= 90 ? 'jo' : f.arany >= 50 ? 'kozepes' : 'rossz'}">${f.arany}%</td></tr>`
+      ).join('') || `<tr><td colspan="4" class="halk">${t('noHourly')}</td></tr>`;
+    }
+    frissit().catch(() => {
+      document.getElementById('q-fetch')!.innerHTML = `<span class="halk">${t('apiDown')}</span>`;
+    });
+    setInterval(() => frissit().catch(() => {}), 60000);
+  </script>
+</Base>
