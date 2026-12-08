@@ -9,3 +9,6 @@ samples/*.pb
 samples/*.bin
 apps/web/.astro/
 apps/web/dist/
+
+# Local Claude Code notes
+CLAUDE.md
