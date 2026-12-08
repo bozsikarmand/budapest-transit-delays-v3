@@ -14,7 +14,7 @@ const AI_MODEL = 'openai/gpt-oss-120b';
 export async function apiAi(request: Request, env: Env): Promise<Response> {
   if (!env.GROQ_API_KEY) {
     return Response.json(
-      { error: 'Az AI-asszisztens nincs konfigurálva (hiányzik a GROQ_API_KEY titok).' },
+      { error: 'Az AI-asszisztens nincs konfigurálva (hiányzik a GROQ_API_KEY titok).', code: 'not_configured' },
       { status: 503 },
     );
   }
@@ -27,21 +27,24 @@ export async function apiAi(request: Request, env: Env): Promise<Response> {
   const gKey = `ai:global:${today}`;
   const [ipN, gN] = await Promise.all([env.META.get(ipKey), env.META.get(gKey)]);
   if (Number(ipN ?? '0') >= AI_IP_NAPI_LIMIT) {
-    return Response.json({ error: 'Napi limit elérve (30 kérés/IP). Holnap újra!' }, { status: 429 });
+    return Response.json({ error: 'Napi limit elérve (30 kérés/IP). Holnap újra!', code: 'ip_limit' }, { status: 429 });
   }
   if (Number(gN ?? '0') >= AI_GLOBAL_NAPI_LIMIT) {
-    return Response.json({ error: 'A mai napi globális limit elfogyott.' }, { status: 429 });
+    return Response.json({ error: 'A mai napi globális limit elfogyott.', code: 'global_limit' }, { status: 429 });
   }
 
+  // A hibaüzenetek magyarok; a `code` mezőből a kliens a saját nyelvén ír szöveget.
   let uzenetek: Array<{ role: string; content: string }>;
+  let angol = false;
   try {
-    const body = (await request.json()) as { messages?: Array<{ role: string; content: string }> };
+    const body = (await request.json()) as { messages?: Array<{ role: string; content: string }>; lang?: string };
+    angol = body.lang === 'en';
     uzenetek = (body.messages ?? []).slice(-20);
     if (uzenetek.length === 0 || uzenetek.some((m) => typeof m.content !== 'string' || m.content.length > 4000)) {
-      return Response.json({ error: 'Érvénytelen üzenetsor' }, { status: 400 });
+      return Response.json({ error: 'Érvénytelen üzenetsor', code: 'bad_messages' }, { status: 400 });
     }
   } catch {
-    return Response.json({ error: 'Hibás JSON' }, { status: 400 });
+    return Response.json({ error: 'Hibás JSON', code: 'bad_json' }, { status: 400 });
   }
 
   // Kompakt kontextus a rendszerprompthoz (1 D1-sor + routes.json KV-cache)
@@ -68,10 +71,12 @@ export async function apiAi(request: Request, env: Env): Promise<Response> {
   }
 
   const rendszermondat =
-    'Te a Késésfigyelő v3, egy budapesti közlekedési késésfigyelő magyar nyelvű asszisztense vagy. ' +
+    `Te a Késésfigyelő v3, egy budapesti közlekedési késésfigyelő ${angol ? 'angol' : 'magyar'} nyelvű asszisztense vagy. ` +
     'A BKK GTFS-RT adatai alapján válaszolsz tömör, segítőkész stílusban. ' +
     (kontextus ? kontextus + '. ' : '') +
-    'Ha nincs elég adatod, azt őszintén jelzed.';
+    'Ha nincs elég adatod, azt őszintén jelzed.' +
+    // Az angol felületről érkező kérdésekre angolul (brit helyesírással) válaszol.
+    (angol ? ' Always answer in English (British spelling), whatever language the context is in.' : '');
 
   try {
     const r = await fetch('https://api.groq.com/openai/v1/chat/completions', {
@@ -89,7 +94,7 @@ export async function apiAi(request: Request, env: Env): Promise<Response> {
       signal: AbortSignal.timeout(30_000),
     });
     if (!r.ok) {
-      return Response.json({ error: `Az AI szolgáltatás hibát adott (HTTP ${r.status}).` }, { status: 502 });
+      return Response.json({ error: `Az AI szolgáltatás hibát adott (HTTP ${r.status}).`, code: 'upstream_error', status: r.status }, { status: 502 });
     }
     const data = (await r.json()) as { choices?: Array<{ message?: { content?: string } }> };
     const valasz = data.choices?.[0]?.message?.content ?? '';
@@ -101,7 +106,7 @@ export async function apiAi(request: Request, env: Env): Promise<Response> {
     return Response.json({ reply: valasz });
   } catch (e) {
     return Response.json(
-      { error: `Az AI szolgáltatás nem érhető el (${e instanceof Error ? e.name : 'hiba'}).` },
+      { error: `Az AI szolgáltatás nem érhető el (${e instanceof Error ? e.name : 'hiba'}).`, code: 'upstream_unavailable' },
       { status: 502 },
     );
   }
