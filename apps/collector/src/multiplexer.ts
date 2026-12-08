@@ -248,18 +248,32 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
   // 5) Pend mentés (guard-ütés esetén)
   if (pend) await savePending(env, minuteKey, pend);
 
-  // 6) Riasztások naplózása (dedup nap + hash szerint – csak az újak íródnak)
+  // 6) Riasztások naplózása (dedup nap + hash szerint – csak az újak íródnak).
+  // A D1 a kihagyott INSERT OR IGNORE-t is írt sornak számolja (percenként ~47 aktív riasztás,
+  // ~68k "írás"/nap a ~100 valódi sorért), ezért előbb egy indexes olvasás szűri a már naplózottakat.
   if (acc.alertCount > 0) {
     try {
-      let uj = 0;
-      for (const a of acc.alertRecords) {
-        const hash = String(djb2(`${a.header}|${a.routes.join(',')}`));
-        const eredmeny = await env.DB.prepare(
-          `INSERT OR IGNORE INTO alert_log (day, routes, header, hash) VALUES (?, ?, ?, ?)`,
-        ).bind(day, JSON.stringify(a.routes.slice(0, 20)), a.header.slice(0, 200), hash).run();
-        if (eredmeny.meta.changes > 0) uj++;
+      const byHash = new Map<string, (typeof acc.alertRecords)[number]>();
+      for (const a of acc.alertRecords) byHash.set(String(djb2(`${a.header}|${a.routes.join(',')}`)), a);
+      const hashes = [...byHash.keys()];
+      const seen = new Set<string>();
+      for (let i = 0; i < hashes.length; i += 90) { // D1: max 100 kötött paraméter utasításonként
+        const chunk = hashes.slice(i, i + 90);
+        const { results } = await env.DB.prepare(
+          `SELECT hash FROM alert_log WHERE day = ? AND hash IN (${chunk.map(() => '?').join(',')})`,
+        ).bind(day, ...chunk).all<{ hash: string }>();
+        for (const r of results) seen.add(r.hash);
       }
-      if (uj > 0) console.log(`[kfg] ${minuteKey} – ${uj} új riasztás naplózva`);
+      const uj = hashes.filter((h) => !seen.has(h));
+      if (uj.length > 0) {
+        await env.DB.batch(uj.map((h) => {
+          const a = byHash.get(h)!;
+          return env.DB.prepare(
+            `INSERT OR IGNORE INTO alert_log (day, routes, header, hash) VALUES (?, ?, ?, ?)`,
+          ).bind(day, JSON.stringify(a.routes.slice(0, 20)), a.header.slice(0, 200), h);
+        }));
+        console.log(`[kfg] ${minuteKey} – ${uj.length} új riasztás naplózva`);
+      }
     } catch (e) {
       console.error(`[kfg] alert_log írás hiba (${minuteKey}):`, e);
     }
