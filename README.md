@@ -1,18 +1,143 @@
-# Késésfigyelő v3
+**English** · [Magyar](README.hu.md)
 
-## Quick start for reviewers
+# Késésfigyelő v3 – Budapest transit delay tracker
 
-Budapest public transport delay monitor on Cloudflare Workers: a cron Worker
-fetches the BKK GTFS-RT feeds every minute, decodes them with a hand-written
-protobuf reader, stores minute/hour/day aggregates in D1 and serves an Astro UI
-and a JSON API. The rest of this README is in Hungarian.
+Késésfigyelő ("delay watcher") collects the real-time data of Budapest public
+transport (BKK) every minute and shows on which line, when and where the
+timetable breaks down. Version 3 runs entirely on the Cloudflare free tier, so
+it has no running cost.
 
-Requirements: Node.js 22.12 or newer, npm, bash. Python 3 only for `scripts/build-static.py`. No BKK API key and no Cloudflare
-account are needed for the steps below; every `wrangler` call is `--local`.
+It is a Cloudflare-native port of two earlier versions:
+[budapest-transit-delays-apex](https://github.com/bozsikarmand/budapest-transit-delays-apex)
+(Oracle APEX) and
+[budapest-transit-delays-laravel](https://github.com/bozsikarmand/budapest-transit-delays-laravel)
+(Laravel). It keeps their collection approach (raw layer, deduplication,
+rebuild from raw data), their metrics and their pages.
+
+**Status:** active, 2026. Live instance: https://kesesfigyelo.armands.dev/
+(JSON: `/api/status`, ping: `/healthz`).
+
+## Features
+
+- A cron Worker fetches the three BKK GTFS-RT feeds (TripUpdates,
+  VehiclePositions, Alerts) every minute and decodes them with a hand-written
+  protobuf reader.
+- Delays are derived from timetable anchors, because BKK does not fill the
+  GTFS-RT `delay` field (see [BKK feed specifics](#bkk-feed-specifics)).
+- Minute, hourly and daily aggregates per line and for the whole network are
+  stored in D1, with retention.
+- Astro + MDX web UI in Hungarian and English (`/en/`): overview, line (with
+  today's minute curve), map, analysis, comparison, calendar, data quality,
+  three days at once, AI assistant, features and methodology.
+- JSON API: `/api/status`, `/api/overview`, `/api/alerts`, `/api/map`,
+  `/api/routes`, `/api/quality`, `/api/line/<route>`, `/api/ai` (POST).
+  Responses are cached for 30–3600 s with the Cache API.
+- AI assistant proxy (Groq) with a per-IP cap; without a key `/api/ai` returns
+  503 and everything else works.
+- Alert log, daily digest with an ntfy push notification, and an API probe
+  every 15 minutes.
+- Local demo mode that replays recorded feeds, without a BKK key or a
+  Cloudflare account.
+
+## Architecture
+
+```
+BKK GTFS-RT (TripUpdates, VehiclePositions, Alerts)
+   │  every minute (1 cron trigger, multiplexer)
+   ▼
+apps/collector (Workers)                   .github/workflows/static-gtfs.yml
+  kesesfigyelo-collector:                    BKK static GTFS zip → compact
+    fetch + dedup (feed_timestamp)           artifacts in META KV (daily)
+    raw payload → KV RT_RAW (3 h TTL)
+    decode → minute aggregates in D1
+    JSON API + static assets (apps/web/dist)
+  kesesfigyelo-tasks:
+    hourly/daily rollups, probe, digest → ntfy
+
+D1 (kesesfigyelo): fetch_log, heartbeat, config, minute and hour/day aggregates
+KV: RT_RAW (raw, 3 h) · SEEN (dedup, 48 h) · META (cursors, rate limits, static artifacts)
+```
+
+Design decisions:
+
+- **One cron trigger.** The free tier allows five per account, so
+  `src/multiplexer.ts` holds a task registry (`collect`, `stopacc`, `rollups`,
+  `probe`, `digest`) and decides each minute which tasks are due. A new
+  schedule is a new task entry, not a new trigger.
+- **Separate tasks Worker.** Scheduled work runs in `kesesfigyelo-tasks`
+  (`wrangler.tasks.jsonc`), so it gets its own 10 ms CPU budget.
+- **Rotating sampling instead of a time guard.** In daytime the TripUpdates
+  feed is 5–7 MB, and above 4 MB a quarter to a half of the minute runs were
+  stopped with `exceededCpu` (measured 2026-11-30). A time-based guard does not
+  work in Workers, because `Date.now()` does not advance during CPU work. The
+  collector therefore decodes at most `TU_BYTE_BUDGET` (1 MB) of entities per
+  minute; on a large feed it takes every k-th entity and rotates the selection,
+  so every trip is covered within k minutes. The ratio (`sample`) appears in the
+  heartbeat. The heartbeat is written with `ok=0` at the start of a run, so an
+  aborted minute is still visible.
+- **Uncompressed feed requests** keep gzip inflation out of the CPU budget.
+- **Raw and processed data are kept apart.** Everything can be rebuilt from the
+  raw KV payloads (3 hours).
+- **Frequent writes go to D1, not KV.** The KV free tier allows 1,000 writes
+  and 1,000 list/delete operations per day; KV holds only rare, large values.
+- **KV instead of R2** for the static artifacts, so nothing requires a payment
+  method.
+
+### BKK feed specifics
+
+BKK does not fill the GTFS-RT `delay` fields. Only about 14% of stop time
+updates carry a timetable anchor, in the realcity extension (field 1006). The
+delay is therefore `delay_s = estimated departure − scheduled departure`. The
+anchor comes from (1) the realcity extension or (2) the static GTFS, matched
+directly by `trip_id` (the RT `trip_id` equals the static one). The static
+artifact is filtered per day (from about 284k to about 40k trips) and stored
+with a hash index (KFG2 format).
+
+### Measured feeds (2026-11-15, night-time off-peak)
+
+| Feed | Size | Entities | top-level scan CPU | full decode (steady) |
+|---|---|---|---|---|
+| TripUpdates | 0.5 MB | ~480 | 0.15 ms | ~5 ms |
+| VehiclePositions | 0.05 MB | ~350 | 0.1 ms | ~0.9 ms |
+| Alerts | 0.08 MB | ~50 | 0.01 ms | ~0.5 ms |
+
+`npm run measure` repeats the measurement (needs `BKK_API_KEY`).
+
+### Free-tier usage (estimates from the repo, 2026 limits)
+
+| Resource | Limit | v3 usage |
+|---|---|---|
+| Workers requests | 100,000/day | 1,440 cron runs/day + API (mostly served from cache) |
+| Workers CPU | 10 ms/invocation | rotating sampling on large TripUpdates feeds; hourly rollups in SQL |
+| D1 writes | 100,000 rows/day | ~45–50k rows/day |
+| D1 storage | 500 MB/database | ~150 MB, `line_day` grows ~4 MB/year |
+| KV writes | 1,000/day | <100/day |
+| KV reads | 100,000/day | ~3k/day |
+
+## Repository layout
+
+| Path | Contents |
+|---|---|
+| `apps/collector/src/` | Worker code: `index.ts` (API, collector entry), `index-tasks.ts` (tasks Worker), `multiplexer.ts`, `fetcher.ts`, `protobuf.ts`, `gtfsrt.ts`, `resolver.ts`, `aggregate.ts`, `parseChain.ts`, `staticData.ts`, `ai.ts` |
+| `apps/collector/test/` | Vitest tests: protobuf decoder, GTFS-RT parsing, fetcher, delay resolver, aggregation |
+| `apps/web/` | Astro + MDX frontend (Hungarian pages, English under `src/pages/en/`) |
+| `d1/migrations/` | D1 schema |
+| `fixtures/` | Trimmed real BKK feeds from 2026-12-01 (four routes), a mini static GTFS and the artifact built from it |
+| `scripts/` | `build-static.py` (static GTFS artifact), `seed-local.sh` (local demo), `demo-aggregates.mjs`, `make-fixtures.mts`, `provision.sh` (KV + D1, idempotent) |
+
+## Requirements
+
+- Node.js 22.12 or newer, npm, bash
+- Python 3, only for `scripts/build-static.py`
+
+No BKK API key and no Cloudflare account are needed for the local demo; every
+`wrangler` call below is `--local`.
+
+## Install, run and test
 
 ```bash
 npm install
-npm test             # Vitest: protobuf decoder, GTFS-RT parsing, delay resolver, aggregation
+npm test             # Vitest
 npm run typecheck    # tsc for the Worker and the tests
 npm run seed:local   # web build, local D1 migrations, local KV data, demo aggregates
 npm run dev          # wrangler dev on http://localhost:8787
@@ -30,214 +155,100 @@ curl http://localhost:8787/api/map         # vehicle positions and stops
 
 Then open http://localhost:8787/. Cron triggers do not fire automatically in
 `wrangler dev`; repeat the first `curl` to simulate further minutes. API
-responses are cached for 30-3600 s (Cache API), so a refresh can lag behind.
+responses are cached, so a refresh can lag behind.
 
 How the demo mode works:
 
-- `seed:local` copies `apps/collector/.dev.vars.example` to `.dev.vars` (only if
-  it does not exist). It sets `FEED_SOURCE=fixtures`.
+- `seed:local` copies `apps/collector/.dev.vars.example` to `.dev.vars` (only
+  if it does not exist). It sets `FEED_SOURCE=fixtures`.
 - With `FEED_SOURCE=fixtures` the collector reads the feeds from
-  `fixtures/rt/*.pb` (loaded into the local KV) instead of calling BKK.
-  These are real BKK feeds from 2026-12-01, cut to four routes. Without the
-  variable the code path is the production one.
-- Trips without a schedule anchor in the feed are resolved against
+  `fixtures/rt/*.pb` (loaded into the local KV) instead of calling BKK. Without
+  the variable the code path is the production one.
+- Trips without a timetable anchor in the feed are resolved against
   `fixtures/static/stop_times_20261201.bin`, built by `scripts/build-static.py`
-  from the mini GTFS in `fixtures/gtfs-mini`.
-- Hourly and daily tables (`line_hour`, `line_day`, `network_hour`) are filled
-  by a separate Worker in production. Locally `seed:local` inserts synthetic
-  values for them (`scripts/demo-aggregates.mjs`); skip with
+  from `fixtures/gtfs-mini`.
+- The hourly and daily tables (`line_hour`, `line_day`, `network_hour`) are
+  filled by the tasks Worker in production. Locally `seed:local` inserts
+  synthetic values (`scripts/demo-aggregates.mjs`); skip them with
   `npm run seed:local -- --no-demo`. Minute data, alerts and the map come from
   the replayed feeds.
 
-What needs real credentials:
+For live BKK data, remove the `FEED_SOURCE=fixtures` line from
+`apps/collector/.dev.vars` and set `BKK_API_KEY` (https://opendata.bkk.hu). The
+static artifact for live data: `python3 scripts/build-static.py --out-dir out`,
+then `wrangler kv key put stop_times_YYYYMMDD.bin --path out/... --binding META --local`.
 
-- Live data: a BKK OpenData key (`BKK_API_KEY` in `.dev.vars`, remove
-  `FEED_SOURCE`). `npm run measure` also needs it.
-- AI assistant (`/api/ai`): `GROQ_API_KEY`; without it the endpoint returns 503.
-- Deployment, remote D1/KV and the nightly static GTFS upload: a Cloudflare
-  account. The ids and route in `apps/collector/wrangler.jsonc` belong to the
-  author's account and are only used as local names in `wrangler dev`.
+## Configuration
 
-CI (`.github/workflows/ci.yml`) runs typecheck, tests, a reproducibility check
-of the fixture artifact and `astro build` without secrets.
+Worker secrets in production, `apps/collector/.dev.vars` locally (git-ignored):
 
-Licence: MIT. Feed data in `fixtures/`: BKK OpenData, CC BY 4.0.
+| Name | Purpose |
+|---|---|
+| `BKK_API_KEY` | BKK OpenData key; needed for live data and `npm run measure` |
+| `GROQ_API_KEY` | optional; enables `/api/ai` |
+| `FEED_SOURCE` | `fixtures` = replay mode; unset in production |
 
----
+ntfy settings are rows of the D1 `config` table: `NTFY_BASE_URL`, `NTFY_TOPIC`.
+The static GTFS workflow needs the GitHub secrets `CLOUDFLARE_API_TOKEN` and
+`CLOUDFLARE_ACCOUNT_ID`. The KV and D1 ids in `apps/collector/wrangler*.jsonc`
+belong to the author's account; locally they are only names.
 
-**Percenként gyűjti a budapesti közösségi közlekedés (BKK) valós idejű adatait,
-és megmutatja: melyik vonalon, mikor és hol romlik el a menetrend – a
-Cloudflare free tieren, 0 Ft fenntartási költséggel.**
-
-A [kesesfigyelo-apex](../kesesfigyelo-apex) (Oracle APEX) és a
-[kesesfigyelo-laravel](../kesesfigyelo-laravel) (Laravel + SQLite) rendszerek
-**v3-as, Cloudflare-native portja**: ugyanaz a gyűjtő-szemlélet (nyers réteg +
-dedup + rebuild), ugyanazok a mutatók és oldalak, de minden a CF free tieren fut.
-
-## Miért fér ez el ingyen? (a free tier számai, 2026)
-
-| Erőforrás | Free limit | A v3 használata |
-|---|---|---|
-| Workers request | 100 000/nap (cron is ez) | pipeline ~5–10k/nap |
-| **Workers CPU** | **10 ms / invocation** (HTTP *és* cron) | fejléc-kinyerés olcsó; nagy feednél a parse **forgó mintavétellel** fut |
-| Cron trigger | 5/account | **1 multiplexer trigger** (perc-tick, belső eldöntés) |
-| D1 írás | **100 000 sor/nap** (2026.09.01-től kemény cap) | kotegeles: ~12k sor/nap indexszel |
-| D1 tárhely | 5 GB, db-enként 500 MB | retencióval évekig elég |
-| Pages | korlátlan statikus, 500 build/hó | frontend + MDX |
-| KV | 1 000 írás/nap, 100k olvasás/nap, 1 GB | <100 írás/nap |
-
-## Architektúra
-
-```
-BKK GTFS-RT (TripUpdates, VehiclePositions, Alerts)
-   │  percenként (1 cron trigger, multiplexer)
-   ▼
-apps/collector (Worker)                    .gitlab-ci.yml (fázis 3)
-  fetch + dedup (feed_timestamp)             BKK statikus GTFS zip → tömör JSON
-  nyers payload → KV RT_RAW (3 óra TTL)              │
-  protobuf fejléc → feed_timestamp                   ▼
-  D1 batch: fetch_log + heartbeat           apps/web (Astro + MDX, Pages)
-  [fázis 2: szeletelt parse-lánc →           9 oldal + AI + ntfy digest
-   minute_compact / line_hour / line_day]
-  [fázis 5: probe 15p, digest → ntfy]
-
-D1 (kesesfigyelo):  fetch_log · heartbeat · config  [fázis 2: minute_compact,
-                     line_hour, line_day, api_status, daily_digest]
-KV:  RT_RAW (nyers, 3h) · SEEN (dedup, 48h) · META (kurzor, rate-limit)
-```
-
-## Mért adatok (2026-11-15, éjszakai off-peak)
-
-| Feed | Méret | Entitás | top-scan CPU | teljes decode (steady) |
-|---|---|---|---|---|
-| TripUpdates | 0,5 MB | ~480 | 0,15 ms | ~5 ms |
-| VehiclePositions | 0,05 MB | ~350 | 0,1 ms | ~0,9 ms |
-| Alerts | 0,08 MB | ~50 | 0,01 ms | ~0,5 ms |
-
-Az éles mérés (2026-11-30) szerint a TRIP_UPDATES nappal 5–7 MB (éjjel 0,65 MB),
-és 4 MB fölött a perces futások negyede-fele `exceededCpu`-val leállt. Időalapú
-guard Workersben nem működik (a `Date.now()` CPU-munka közben nem halad), ezért
-a collector **forgó mintavétellel** dolgozik: percenként legfeljebb
-`TU_BYTE_BUDGET` (1 MB) bájtnyi entitást dekódol, nagy feednél minden k-adikat,
-és a kiválasztott hányad percenként forog, így k perc alatt minden járat sorra
-kerül. Az arány (`sample`) a heartbeatben látszik; a heartbeat már a futás elején
-`ok=0`-val íródik, így egy megszakadt perc sem tűnik el. Minta-feedek: `npm run measure`.
-
-**Kritikus BKK-sajátosság (a v2-ből portolva):** a BKK **nem tölti** a GTFS-RT
-`delay` mezőt, és az STU-k mindössze ~14%-ához küldi el a menetrendi horgonyt
-a **realcity kiterjesztésben** (STU mező 1006). A késés tehát:
-`késés_mp = becsült indulás − menetrendi indulás`, ahol a horgony forrása
-(1) realcity kiterjesztés, (2) [fázis 3] statikus GTFS közvetlen trip_id
-egyezéssel (a BKK RT trip_id == statikus trip_id). A horgony nélküli járatok
-a `pending_json`-ban gyűlnek a fázis-3 feloldáshoz.
-
-## Fogyasztás vs. free tier (a REFAKTOR után, 2026-os limitjekkel)
-
-| Erőforrás | Limit | A v3 fogyasztása | Arány |
-|---|---|---|---|
-| Workers request | 100 000/nap | 1 440 cron/nap + API (Cache API-val a nézettség nagy része edge-ről megy) | ~2–5% |
-| Workers CPU | 10 ms/invocation | forgó mintavétel nagy TU-feednél + perces digesztelés; órai olvasztás SQL-ben (a D1 végzi) | csúcsidőben mintavételez |
-| D1 írás | 100 000 sor/nap | ~45–50k sor/nap (gyűjtés + digesztek + feed-dedup + levezetések + takarítás) | **~50%** |
-| D1 olvasás | 5M sor/nap | <0,5M (API-cache + SQL-olvasztás) | <10% |
-| D1 tárhely | 500 MB/db | ~150 MB, a line_day +4 MB/év | ~30% |
-| **KV írás** | **1 000/nap** | **<100/nap** (artifact 2–4 + AI-számláló + parse-resume) | **<10%** |
-| **KV olvasás** | 100 000/nap | ~3k (artifact/perc + stops/routes cache) | ~3% |
-| **KV lista/törlés** | **1 000/nap** | ~0 (a digesztelés D1-ben) | ~0% |
-| KV tárhely | 1 GB | ~60 MB (artifactek, 7 napos TTL) | ~6% |
-| Cache API | ingyenes | API-válaszok 30–3600 s TTL | – |
-| Pages build | 500/hó | 1 éjjeli | 6% |
-| GitLab CI (gitlab.com) | 400 perc/hó (privát) / ∞ (publik) | ~120 perc/hó | ~30% / 0% |
-
-**A lecke:** a KV free tier írás/lista limitje 1000/nap (nem 100k!) – a gyakori
-írások D1-be költöztek; a KV ritka, nagy értékekre maradt (napi artifact).
-
-## Éles példány
-
-- **Státusz-oldal (gyűjtő):** https://kesesfigyelo.armands.dev/ – élő percdoboz,
-  üzemidő, top késett vonalak (a teljes 9 oldalas UI a fázis 4-ben jön)
-- **JSON:** `/api/status` · **ping:** `/healthz`
-
-## Állapot (2026-11-17 este – minden fázis élőben)
-
-- ✅ **Fázis 1**: collector váz – fetch, dedup, fetch_log + heartbeat (D1 batch), multiplexer
-- ✅ **Fázis 2**: GTFS-RT decode (realcity kiterjesztés, csúcsidőben forgó mintavétel), perc-doboz, órai/napi levezetés, retenció
-- ✅ **Fázis 3**: statikus GTFS artifact (napi szűrés 284k → ~40k járat, KFG2 hash-index) META KV-ben, perces statikus feloldás (99%+), GitHub Actions (napi 02:20 UTC)
-- ✅ **Fázis 4**: 10 oldalas Astro + MDX UI (áttekintő, vonal + élő perces görbe, térkép, elemzés, összehasonlítás, naptár, adatminőség, 3 nap egyben, AI-asszisztens, funkciók, módszertan)
-- ✅ **Fázis 5**: AI proxy (Groq, per-IP cap), riasztás-napló, napi digest + ntfy push, API-probe
-- ✅ **Fázis 6**: keményítés – API-cache (Cache API), D1-digesztek + SQL-olvasztás, perces „ma” görbék, adatminőség oldal, MDX módszertan
-- 🏆 **Élő bizonyíték 2026-11-17 15:05 UTC**: a 14. óra levezetése nappali csúcson – 280 vonal, 376k megfigyelés, 190k statikus feloldás, kivétel és kvóta-túllépés nélkül
-
-Ismert átmeneti nyomok: a mai 12–13. óra hiányzik a `line_hour`-ból (a délelőtti átállás órái; a perc-szintű nyers adat megvan), holnapra teljes lesz a nap.
-
-## Gyorsindítás
-
-Demó mód, BKK kulcs és Cloudflare-fiók nélkül (részletek fent, angolul):
+## Deployment (Cloudflare)
 
 ```bash
-npm install
-npm test && npm run typecheck
-npm run seed:local        # web build + helyi D1-migráció + helyi KV + demó-aggregátumok
-npm run dev               # wrangler dev, :8787
+bash scripts/provision.sh                                 # KV + D1, idempotent
 
-# egy gyűjtési perc kézzel (lokálisan a cron nem fut magától):
-curl "localhost:8787/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
-curl localhost:8787/api/overview
-```
-
-Élő BKK-adattal: az `apps/collector/.dev.vars`-ban töröld a `FEED_SOURCE=fixtures`
-sort, és add meg a `BKK_API_KEY`-t (https://opendata.bkk.hu). A statikus
-artifact élő adathoz: `python3 scripts/build-static.py --out-dir out`, majd
-`wrangler kv key put stop_times_YYYYMMDD.bin --path out/... --binding META --local`.
-
-## Üzemeltetés (Cloudflare)
-
-```bash
 cd apps/collector
-
-# titok beállítása ÉLESBEN (sosem a repoban!)
-npx wrangler secret put BKK_API_KEY
-
-npx wrangler d1 migrations apply kesesfigyelo --remote   # séma (kézzel, deploy előtt)
-npx wrangler deploy                                       # collector, kézi tartalék
-npx wrangler deploy -c wrangler.tasks.jsonc               # tasks worker, kézi tartalék
-npx wrangler tail                                         # élő napló
-
-# feed-mérés (méret, CPU-idő – a fázis 2 szeletméretezéséhez)
-npm run measure
+npx wrangler secret put BKK_API_KEY                       # never in the repo
+npx wrangler d1 migrations apply kesesfigyelo --remote    # schema, manually before deploy
+npx wrangler deploy                                       # collector (manual fallback)
+npx wrangler deploy -c wrangler.tasks.jsonc               # tasks Worker (manual fallback)
+npx wrangler tail                                         # live log
 ```
 
-A provizionálás (KV + D1 létrehozás, idempotens): `bash scripts/provision.sh`
+Automatic deploys and jobs (since 2026-11-30):
 
-### Automatikus deploy és CI (2026-11-30-tól)
-
-| Mi | Hol fut | Mikor |
+| What | Where | When |
 |---|---|---|
-| `kesesfigyelo-collector` deploy (frontend buildje is) | Cloudflare Workers Builds, a GitHub-repóhoz kötve | minden `main`-push |
-| `kesesfigyelo-tasks` deploy | Cloudflare Workers Builds, figyelt útvonal: `apps/collector/*`, `d1/*` | ha a worker kódja változik |
-| statikus GTFS artifact (`routes.json`, `stops.json`, `stop_times_*.bin`) | GitHub Actions: `.github/workflows/static-gtfs.yml` | naponta 02:20 UTC és kézzel |
+| `kesesfigyelo-collector` (including the frontend build) | Cloudflare Workers Builds, linked to the GitHub repo | every push to `main` |
+| `kesesfigyelo-tasks` | Cloudflare Workers Builds, watched paths `apps/collector/*`, `d1/*` | when the Worker code changes |
+| static GTFS artifact (`routes.json`, `stops.json`, `stop_times_*.bin`) | GitHub Actions, `.github/workflows/static-gtfs.yml` | daily 02:20 UTC and manually |
 
-A D1-migrációk nincsenek a buildben, azokat továbbra is kézzel kell futtatni.
-A napi ntfy-digest jelzi a D1 méretét (free-tier korlát: 500 MB).
+D1 migrations are not part of the build; run them manually. The daily ntfy
+digest reports the D1 size (free-tier cap: 500 MB). `.gitlab-ci.yml` holds the
+same static GTFS job as a manual-only fallback.
 
-## Szabályok (a v1/v2-ből átemerve)
+## CI
 
-- **A titok sosem kerül kódba/naplóba** – a kulcsok Worker secret bindingok;
-  hibaüzenet sosem tartalmaz URL-t/kulcsot.
-- **Nyers és feldolgozott szigorúan külön** – a nyers KV payloadból (3 óra)
-  minden újraépíthető.
-- **Dedup** feed-szinten: `(feed_type, feed_timestamp)` a SEEN KV-ben, 48 óra.
-- **Hibatűrés**: egy kiesett lekérdezés sosem állítja le a gyűjtőt; a watchdog
-  (fázis 2 végén) a nyers rétegből pótolja a lyukakat.
-- **D1 íráskorlát**: kotegeles beszúrás, kevés index; minden új táblához
-  készítsünk napi sor-számítást a 100k/nap caphez.
+`.github/workflows/ci.yml` runs without secrets: typecheck, tests, a check that
+the fixture artifact is reproducible from `fixtures/gtfs-mini`, and
+`astro build`.
 
-## Feed-jeink
+## Development history
+
+| Phase | Content |
+|---|---|
+| 1 | Collector skeleton: fetch, dedup, `fetch_log` + heartbeat, multiplexer |
+| 2 | GTFS-RT decoding (realcity extension, rotating sampling), minute aggregates, hourly/daily rollups, retention |
+| 3 | Static GTFS artifact in META KV, static anchor resolution, daily GitHub Actions job |
+| 4 | Astro + MDX UI |
+| 5 | AI proxy, alert log, daily digest + ntfy, API probe |
+| 6 | Hardening: Cache API, D1 digests with SQL rollups, today's minute curves, data quality page, MDX methodology |
+
+## Feeds
 
 | Feed | URL |
 |---|---|
 | TripUpdates | `https://go.bkk.hu/api/query/v1/ws/gtfs-rt/full/TripUpdates.pb` |
 | VehiclePositions | `https://go.bkk.hu/api/query/v1/ws/gtfs-rt/full/VehiclePositions.pb` |
 | Alerts | `https://go.bkk.hu/api/query/v1/ws/gtfs-rt/full/Alerts.pb` |
-| Statikus GTFS | `https://go.bkk.hu/api/static/v1/public-gtfs/budapest_gtfs.zip` |
+| Static GTFS | `https://go.bkk.hu/api/static/v1/public-gtfs/budapest_gtfs.zip` |
 
-Adat: BKK OpenData, CC BY 4.0. API kulcs: https://opendata.bkk.hu
+## Licence
+
+Code: MIT, see [LICENSE](LICENSE). Feed data in `fixtures/` and the live data:
+BKK OpenData, CC BY 4.0.
+
+## Author
+
+Armand Viktor Bozsik
