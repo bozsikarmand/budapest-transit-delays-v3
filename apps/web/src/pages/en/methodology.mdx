@@ -1,0 +1,61 @@
+---
+title: Methodology
+description: How delay data is collected and calculated in Késésfigyelő v3.
+---
+
+import Base from '../../layouts/Base.astro';
+
+export const components = {};
+
+<Base title="Methodology" lang="en" page="methodology" prose>
+
+## Source and collection
+
+Every minute the system downloads the BKK FUTÁR **GTFS-RT** feeds
+(`TripUpdates`, `VehiclePositions`, `Alerts`) through the OpenData API.
+Each successful download is stored raw in a KV store with **3 hours** of
+retention – if processing fails, everything can be rebuilt from the raw data.
+
+Duplicates are filtered on the feed’s own `feed_timestamp` field
+(48-hour window): the same data is never processed twice.
+
+## Definition of delay
+
+BKK **does not send** the GTFS-RT `delay` field. Delay is calculated with the
+method inherited from v2:
+
+```
+delay_s = estimated departure − scheduled departure
+```
+
+The scheduled anchor comes from two sources:
+
+1. **Real-time anchor** – BKK’s realcity extension in field 1006 of the STU (`scheduled_departure`); it is present for about 14% of stops.
+2. **Static fallback** – trips without an anchor are collected in the per-minute `pending_json`; the hourly summary resolves them from the daily static GTFS artifact (`trip_id` match, `stop_sequence` → scheduled seconds, relative to Budapest midnight of the service day). The measured resolution rate is **99%+**.
+
+## Aggregation and retention
+
+```
+level   table            retention   content
+minute  minute_compact   3 days      per line {n, avg, med, p90, max, ≥5 min}
+hour    line_hour        30 days     + top stops, number of statically resolved trips
+day     line_day         permanent   figures for the service day
+```
+
+The delay of a vehicle is the **median** of its trip’s STU delays; the line
+value is the median across vehicles, and the network value is the median across
+lines.
+
+## Free-tier discipline
+
+- A single Worker with **one cron trigger**: the per-minute multiplexer decides whether the minute, hourly or daily task runs.
+- The decoder slices its work with a 6 ms CPU guard; the unprocessed remainder continues in the next minute’s invocation via a KV cursor.
+- About 28,000 rows are written to D1 per day (limit: 100,000), in batches.
+- The static artifacts (5.6 MB per day) are kept in META KV with a 7-day TTL – nothing needs a payment method.
+
+## Limitations
+
+- Raw per-vehicle rows are not kept (aggregates only) – all analyses run on the aggregated levels.
+- Delay build-up by stop is based only on delayed vehicles (≥1 min), with the top 30 stops per line.
+
+</Base>
