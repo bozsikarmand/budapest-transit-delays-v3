@@ -74,5 +74,5 @@ npm run db:local --workspace kesesfigyelo-collector      # lokális migráció
 ## Verziókövetés
 
 Git repo a gyökér; commit-oláshoz kérd a felhasználót. A CF-erőforrások
-(KV, D1, Worker) az saját Cloudflare-accounton élnek, azonosítók a
+(KV, D1, Worker) a saját Cloudflare-accounton élnek, azonosítók a
 `apps/collector/wrangler.jsonc`-ben.
