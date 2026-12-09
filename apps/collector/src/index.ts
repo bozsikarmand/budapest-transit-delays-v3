@@ -28,6 +28,9 @@ async function cached(request: Request, env: Env, key: string, ttlSec: number, p
   if (hit) {
     const res = new Response(hit.body, hit);
     res.headers.set('x-kfg-cache', 'hit');
+    // A Cache API a zóna Browser Cache TTL-jét (4 óra) írja a tárolt válaszba;
+    // a böngésző a saját, rövid TTL-ünket kapja, különben órákig régi adatot mutatna.
+    res.headers.set('cache-control', `public, max-age=${Math.max(30, ttlSec)}`);
     return res;
   }
   let body: string;
