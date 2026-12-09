@@ -3,8 +3,7 @@
 # Késésfigyelő v3
 
 A Késésfigyelő percenként gyűjti a budapesti közösségi közlekedés (BKK) valós
-idejű adatait, és megmutatja, melyik vonalon, mikor és hol romlik el a
-menetrend. A 3-as verzió teljes egészében a Cloudflare free tierén fut, így
+idejű adatait, és megmutatja, mely vonalakon, mikor és hol késnek a járatok. A 3-as verzió teljes egészében a Cloudflare free tierén fut, így
 nincs fenntartási költsége.
 
 Két korábbi verzió Cloudflare-native portja:

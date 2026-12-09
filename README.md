@@ -3,8 +3,7 @@
 # Késésfigyelő v3 – Budapest transit delay tracker
 
 Késésfigyelő ("delay watcher") collects the real-time data of Budapest public
-transport (BKK) every minute and shows on which line, when and where the
-timetable breaks down. Version 3 runs entirely on the Cloudflare free tier, so
+transport (BKK) every minute and shows which lines run late, when and where. Version 3 runs entirely on the Cloudflare free tier, so
 it has no running cost.
 
 It is a Cloudflare-native port of two earlier versions:
