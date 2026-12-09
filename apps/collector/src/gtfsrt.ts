@@ -392,7 +392,9 @@ function decodeAlert(bytes: Uint8Array): AlertRecord {
     }
   });
 
-  return { routes, header, description };
+  // A BKK megállónként külön informed_entity-t küld, így ugyanaz a vonal sokszor
+  // szerepelne; a napló pedig csak 20 elemet tárol, ami kiszorítaná a többi vonalat.
+  return { routes: [...new Set(routes)], header, description };
 }
 
 // ---------------------------------------------------------------------------

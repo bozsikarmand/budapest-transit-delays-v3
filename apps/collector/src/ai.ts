@@ -123,6 +123,7 @@ export async function apiAlertsBody(env: Env): Promise<unknown> {
   ).bind(ma, tegnap).all<{ day: string; seen_at: string; routes: string | null; header: string }>();
   return (rows.results ?? []).map((r) => ({
     ...r,
-    routes: r.routes ? (JSON.parse(r.routes) as string[]) : [],
+    // a régi sorokban ismétlődhet a vonal (lásd decodeAlert)
+    routes: r.routes ? [...new Set(JSON.parse(r.routes) as string[])] : [],
   }));
 }

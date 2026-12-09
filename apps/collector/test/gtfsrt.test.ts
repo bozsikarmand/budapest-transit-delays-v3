@@ -94,6 +94,15 @@ describe('VehiclePosition and Alert decoding (synthetic)', () => {
     decodeFeed(feed(T0, entity('a1', 'alert', alert)), { onAlert: (r) => out.push(r) });
     expect(out).toEqual([{ routes: ['3470'], header: 'A 47-es villamos terelve', description: 'Only English description' }]);
   });
+
+  it('lists each informed route once (BKK repeats it per stop)', () => {
+    const perStop = (route: string, stop: string): Uint8Array => bf(5, cat(bf(2, route), bf(5, stop)));
+    const alert = cat(perStop('1530', 'S1'), perStop('1530', 'S2'), perStop('0880', 'S3'), perStop('1530', 'S4'),
+      bf(10, bf(1, cat(bf(1, 'Terelés'), bf(2, 'hu')))));
+    const out: AlertRecord[] = [];
+    decodeFeed(feed(T0, entity('a1', 'alert', alert)), { onAlert: (r) => out.push(r) });
+    expect(out[0].routes).toEqual(['1530', '0880']);
+  });
 });
 
 describe('decodeFeed control flow', () => {
