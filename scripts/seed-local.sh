@@ -1,14 +1,14 @@
 #!/usr/bin/env bash
-# Helyi demó-környezet előkészítése – Cloudflare-fiók és BKK kulcs NÉLKÜL.
+# Prepares a local demo environment, WITHOUT a Cloudflare account or BKK key.
 #
-#  1. apps/collector/.dev.vars a példából (ha még nincs; a meglévőt nem írja felül)
-#  2. a webes frontend buildje (a Worker static assets könyvtára: apps/web/dist)
-#  3. helyi D1-migrációk (.wrangler/state, a valódi adatbázishoz nem nyúl)
-#  4. helyi META KV: mini KFG2 artifact, stops/routes.json és a replay-feedek
-#  5. szintetikus órai/napi demó-aggregátumok (kihagyható: --no-demo)
+#  1. apps/collector/.dev.vars from the example (only if missing; an existing one is kept)
+#  2. web frontend build (the Worker static assets directory: apps/web/dist)
+#  3. local D1 migrations (.wrangler/state; the real database is not touched)
+#  4. local META KV: mini KFG2 artifact, stops/routes.json and the replay feeds
+#  5. synthetic hourly/daily demo aggregates (skip with --no-demo)
 #
-# Minden wrangler-hívás --local: semmi nem megy a Cloudflare-fiókba.
-# Használat (a repó gyökeréből):  npm run seed:local  [-- --no-demo]
+# Every wrangler call is --local: nothing goes to the Cloudflare account.
+# Usage (from the repository root):  npm run seed:local  [-- --no-demo]
 
 set -euo pipefail
 
@@ -18,7 +18,7 @@ DEMO=1
 for arg in "$@"; do
   case "$arg" in
     --no-demo) DEMO=0 ;;
-    *) echo "Ismeretlen kapcsoló: $arg" >&2; exit 1 ;;
+    *) echo "Unknown option: $arg" >&2; exit 1 ;;
   esac
 done
 
@@ -26,25 +26,25 @@ export WRANGLER_SEND_METRICS=false
 wrangler() { (cd "$COLLECTOR" && npx --no-install wrangler "$@"); }
 
 if [ ! -d "$ROOT/node_modules" ]; then
-  echo "Előbb: npm install" >&2
+  echo "Run npm install first" >&2
   exit 1
 fi
 
 echo "==> 1/5 .dev.vars"
 if [ -f "$COLLECTOR/.dev.vars" ]; then
-  echo "    megvan, nem írom felül (replay módhoz: FEED_SOURCE=fixtures)"
+  echo "    exists, left unchanged (replay mode needs FEED_SOURCE=fixtures)"
 else
   cp "$COLLECTOR/.dev.vars.example" "$COLLECTOR/.dev.vars"
-  echo "    létrehozva a példából (FEED_SOURCE=fixtures)"
+  echo "    created from the example (FEED_SOURCE=fixtures)"
 fi
 
 echo "==> 2/5 web build (apps/web/dist)"
 npm run build --workspace kesesfigyelo-web --silent
 
-echo "==> 3/5 helyi D1-migrációk"
+echo "==> 3/5 local D1 migrations"
 CI=1 wrangler d1 migrations apply kesesfigyelo --local
 
-echo "==> 4/5 helyi META KV (statikus artifact + replay-feedek)"
+echo "==> 4/5 local META KV (static artifact + replay feeds)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 node - "$ROOT/fixtures" "$TMP/kv.json" <<'EOF'
@@ -62,24 +62,24 @@ writeFileSync(out, JSON.stringify([
 ]));
 EOF
 wrangler kv bulk put "$TMP/kv.json" --binding META --local
-# a staticData.ts 24 órás cache-e egy korábbi seedből – frissre cseréljük
+# staticData.ts may hold a 24-hour cache from an earlier seed; replace it with fresh data
 echo '["static:stops","static:routes"]' > "$TMP/cache-keys.json"
 wrangler kv bulk delete "$TMP/cache-keys.json" --binding META --local --force >/dev/null
 
 if [ "$DEMO" = 1 ]; then
-  echo "==> 5/5 szintetikus demó-aggregátumok (line_hour, line_day, network_hour)"
+  echo "==> 5/5 synthetic demo aggregates (line_hour, line_day, network_hour)"
   node "$ROOT/scripts/demo-aggregates.mjs" > "$TMP/demo.sql"
   wrangler d1 execute kesesfigyelo --local --file "$TMP/demo.sql" >/dev/null
-  echo "    kész"
+  echo "    done"
 else
-  echo "==> 5/5 demó-aggregátumok kihagyva (--no-demo)"
+  echo "==> 5/5 demo aggregates skipped (--no-demo)"
 fi
 
 cat <<'EOF'
 
-Kész. Indítás és egy gyűjtési perc kézi lefuttatása:
+Done. Start the worker and run one collection minute by hand:
   npm run dev
   curl "http://localhost:8787/cdn-cgi/local/scheduled?cron=*+*+*+*+*"
   curl http://localhost:8787/api/overview
-Böngészőben: http://localhost:8787/
+In a browser: http://localhost:8787/
 EOF
