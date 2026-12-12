@@ -59,9 +59,9 @@ export const SITE = {
     switchTitle: 'Angol nyelvű változat',
   },
   en: {
-    brand: 'Késésfigyelő',
-    descriptor: 'Budapest transit delays',
-    titleSuffix: 'Késésfigyelő – Budapest transit delays',
+    brand: 'Budapest Transit Delays',
+    descriptor: '',
+    titleSuffix: 'Budapest Transit Delays',
     description:
       'Budapest public transport delay tracker – data refreshed every minute from the BKK GTFS-RT feeds, running on the Cloudflare free tier.',
     footer: ['Data: BKK OpenData (CC BY 4.0)', 'Collected every minute · Cloudflare free tier'],

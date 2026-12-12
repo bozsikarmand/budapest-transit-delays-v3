@@ -71,7 +71,7 @@ export async function apiAi(request: Request, env: Env): Promise<Response> {
   }
 
   const rendszermondat =
-    `Te a Késésfigyelő v3, egy budapesti közlekedési késésfigyelő ${angol ? 'angol' : 'magyar'} nyelvű asszisztense vagy. ` +
+    `Te a ${angol ? 'Budapest Transit Delays' : 'Késésfigyelő'} v3, egy budapesti közlekedési késésfigyelő ${angol ? 'angol' : 'magyar'} nyelvű asszisztense vagy. ` +
     'A BKK GTFS-RT adatai alapján válaszolsz tömör, segítőkész stílusban. ' +
     (kontextus ? kontextus + '. ' : '') +
     'Ha nincs elég adatod, azt őszintén jelzed.' +
