@@ -29,6 +29,19 @@ export interface FetchLogEntry {
 
 const FETCH_TIMEOUT_MS = 20_000;
 
+/**
+ * Egy újrapróbálás átmeneti hibánál (hálózati hiba, időtúllépés, HTTP 5xx).
+ * A BKK TripUpdates-feedje néha 20 mp alatt sem jön le (2026-12-17: 16 perc
+ * a 24 órából), miközben a másik két feed rendben van. Az újrapróbálás csak
+ * akkor indul, ha az első kísérlet óta kevesebb mint RETRY_START_LIMIT_MS
+ * telt el, és legfeljebb FETCH_BUDGET_MS-ig tart, hogy a perc feldolgozása
+ * a következő perc-tick előtt befejeződjön.
+ */
+export const FETCH_ATTEMPTS = 2;
+export const RETRY_START_LIMIT_MS = 30_000;
+const FETCH_BUDGET_MS = 45_000;
+const MIN_RETRY_TIMEOUT_MS = 5_000;
+
 /** Replay mód: FEED_SOURCE=fixtures (.dev.vars) – csak lokális fejlesztéshez. */
 export function isFixtureMode(env: Env): boolean {
   return env.FEED_SOURCE === 'fixtures';
@@ -41,16 +54,16 @@ interface Download {
   status: number | null;
   payload: Uint8Array | null;
   error: string | null;
+  /** Átmeneti hiba volt-e (újrapróbálható). */
+  transient?: boolean;
 }
 
-/** Letöltés a BKK-tól; kivételt nem dob, a hibaüzenetben nincs URL/kulcs. */
-async function download(env: Env, feed: RtFeedType): Promise<Download> {
-  const keyParam = env.API_KEY_PARAM || 'key';
-  const url = `${FEED_URLS[feed]}?${keyParam}=${encodeURIComponent(env.BKK_API_KEY)}`;
+/** Egy letöltési kísérlet; kivételt nem dob, a hibaüzenetben nincs URL/kulcs. */
+async function downloadOnce(url: string, timeoutMs: number): Promise<Download> {
   let status: number | null = null;
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
     try {
       // identity: a BKK alapból gzip-pel küld, és a Workers a kitömörítést a
       // meghívás CPU-idejéből végezné (nappal 5-7 MB). Tömörítetlenül a több
@@ -60,15 +73,35 @@ async function download(env: Env, feed: RtFeedType): Promise<Download> {
         signal: controller.signal,
       });
       status = response.status;
-      if (response.status !== 200) return { status, payload: null, error: `HTTP ${response.status}` };
+      if (response.status !== 200) {
+        return { status, payload: null, error: `HTTP ${response.status}`, transient: response.status >= 500 };
+      }
       return { status, payload: new Uint8Array(await response.arrayBuffer()), error: null };
     } finally {
       clearTimeout(timer);
     }
   } catch (e) {
-    // Hálózati/SSL hiba – URL és kulcs nélkül!
-    return { status, payload: null, error: `Hálózati hiba: ${e instanceof Error ? e.name : 'ismeretlen'}` };
+    // Hálózati/SSL hiba vagy időtúllépés – URL és kulcs nélkül!
+    return { status, payload: null, error: `Hálózati hiba: ${e instanceof Error ? e.name : 'ismeretlen'}`, transient: true };
   }
+}
+
+/** Letöltés a BKK-tól, átmeneti hibánál egy újrapróbálással (lásd fent). */
+async function download(env: Env, feed: RtFeedType): Promise<Download> {
+  const keyParam = env.API_KEY_PARAM || 'key';
+  const url = `${FEED_URLS[feed]}?${keyParam}=${encodeURIComponent(env.BKK_API_KEY)}`;
+  const started = Date.now();
+  let result = await downloadOnce(url, FETCH_TIMEOUT_MS);
+  for (let attempt = 2; attempt <= FETCH_ATTEMPTS && result.transient; attempt++) {
+    const elapsed = Date.now() - started;
+    const timeoutMs = Math.min(FETCH_TIMEOUT_MS, FETCH_BUDGET_MS - elapsed);
+    if (elapsed >= RETRY_START_LIMIT_MS || timeoutMs < MIN_RETRY_TIMEOUT_MS) break;
+    const first = result.error;
+    result = await downloadOnce(url, timeoutMs);
+    console.log(`[kfg] ${feed} újrapróbálás (${first}) → ${result.error ?? 'OK'}`);
+    if (result.error !== null) result = { ...result, error: `${result.error} (${attempt}. kísérlet után)` };
+  }
+  return result;
 }
 
 /** Replay mód: a seed-local.sh által a helyi META KV-ba töltött minta-feed

@@ -77,6 +77,52 @@ describe('fetchRtFeed against BKK (network mocked)', () => {
       throw new TypeError('fetch failed for https://go.bkk.hu/?key=secret-key');
     });
     const failed = await fetchRtFeed(env, 'ALERTS');
-    expect(failed.entry.error).toBe('Hálózati hiba: TypeError');
+    expect(failed.entry.error).toBe('Hálózati hiba: TypeError (2. kísérlet után)');
+    expect(failed.entry.error).not.toContain('secret-key');
+  });
+});
+
+describe('fetchRtFeed retry on transient errors', () => {
+  const body = fixtureBytes('rt/trip_updates.pb');
+  const abort = (): never => {
+    throw new DOMException('The operation was aborted', 'AbortError');
+  };
+
+  it('retries once after a timeout and keeps the second answer', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const net = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => abort())
+      .mockImplementationOnce(async () => new Response(body.slice()));
+    const { entry, payload } = await fetchRtFeed(fakeEnv({}), 'TRIP_UPDATES');
+    expect(net).toHaveBeenCalledTimes(2);
+    expect(entry).toMatchObject({ result: 'NEW', status_code: 200, error: null });
+    expect(payload?.length).toBe(body.length);
+  });
+
+  it('retries a 5xx answer but not a 4xx one', async () => {
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const net = vi.spyOn(globalThis, 'fetch')
+      .mockImplementationOnce(async () => new Response('busy', { status: 503 }))
+      .mockImplementationOnce(async () => new Response(body.slice()));
+    expect((await fetchRtFeed(fakeEnv({}), 'TRIP_UPDATES')).entry.result).toBe('NEW');
+    expect(net).toHaveBeenCalledTimes(2);
+
+    net.mockReset();
+    net.mockImplementation(async () => new Response('nope', { status: 403 }));
+    const { entry } = await fetchRtFeed(fakeEnv({}), 'TRIP_UPDATES');
+    expect(entry).toMatchObject({ result: 'ERROR', error: 'HTTP 403' });
+    expect(net).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry when the first attempt used up the minute', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-17T10:00:00Z'));
+    const net = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => {
+      vi.setSystemTime(new Date('2026-12-17T10:00:31Z'));
+      return abort();
+    });
+    const { entry } = await fetchRtFeed(fakeEnv({}), 'TRIP_UPDATES');
+    expect(net).toHaveBeenCalledTimes(1);
+    expect(entry).toMatchObject({ result: 'ERROR', error: 'Hálózati hiba: AbortError' });
   });
 });
