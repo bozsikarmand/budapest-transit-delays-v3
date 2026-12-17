@@ -20,7 +20,7 @@ Két korábbi verzió Cloudflare-native portja:
 
 - Egy cron Worker percenként letölti a három BKK GTFS-RT feedet (TripUpdates,
   VehiclePositions, Alerts), és saját írású protobuf-olvasóval dekódolja őket.
-- A késést menetrendi horgonyokból számolja, mert a BKK nem tölti a GTFS-RT
+- A késést a menetrend szerinti időpontokból számolja, mert a BKK nem tölti a GTFS-RT
   `delay` mezőt (lásd [A BKK-feed sajátosságai](#a-bkk-feed-sajátosságai)).
 - Vonalankénti és hálózati perces, órai és napi aggregátumok D1-ben,
   retencióval.
@@ -83,9 +83,9 @@ Tervezési döntések:
 ### A BKK-feed sajátosságai
 
 A BKK nem tölti a GTFS-RT `delay` mezőket. A megállóidő-frissítéseknek csak
-kb. 14%-a hordoz menetrendi horgonyt, a realcity kiterjesztésben (1006-os
+kb. 14%-a hordoz menetrend szerinti időpontot, a realcity kiterjesztésben (1006-os
 mező). A késés tehát `késés_mp = becsült indulás − menetrendi indulás`. A
-horgony forrása (1) a realcity kiterjesztés vagy (2) a statikus GTFS, közvetlen
+menetrend szerinti időpont forrása (1) a realcity kiterjesztés vagy (2) a statikus GTFS, közvetlen
 `trip_id`-egyezéssel (az RT `trip_id` megegyezik a statikussal). A statikus
 artifact naponta szűrt (kb. 284 ezerről kb. 40 ezer járatra), és hash-indexszel
 tárolt (KFG2 formátum).
@@ -162,7 +162,7 @@ A demó mód működése:
 - `FEED_SOURCE=fixtures` mellett a collector a `fixtures/rt/*.pb` fájlokból
   (a helyi KV-ba töltve) olvassa a feedeket a BKK hívása helyett. A változó
   nélkül az éles kódút fut.
-- A feedben horgony nélküli járatokat a `fixtures/static/stop_times_20261201.bin`
+- A feedben menetrend szerinti időpont nélküli járatokat a `fixtures/static/stop_times_20261201.bin`
   oldja fel, amelyet a `scripts/build-static.py` épít a `fixtures/gtfs-mini`
   könyvtárból.
 - Az órai és napi táblákat (`line_hour`, `line_day`, `network_hour`) élesben a
@@ -230,7 +230,7 @@ valamint `astro build`.
 |---|---|
 | 1 | Collector-váz: letöltés, dedup, `fetch_log` + heartbeat, multiplexer |
 | 2 | GTFS-RT dekódolás (realcity kiterjesztés, forgó mintavétel), perces aggregátumok, órai/napi összesítés, retenció |
-| 3 | Statikus GTFS artifact a META KV-ben, statikus horgonyfeloldás, napi GitHub Actions job |
+| 3 | Statikus GTFS artifact a META KV-ben, a menetrend szerinti időpont meghatározása a statikus GTFS-ből, napi GitHub Actions job |
 | 4 | Astro + MDX felület |
 | 5 | AI proxy, riasztásnapló, napi összefoglaló + ntfy, API-próba |
 | 6 | Keményítés: Cache API, D1-összesítők SQL-alapú összevonással, mai perces görbék, adatminőség-oldal, MDX módszertan |
