@@ -8,6 +8,7 @@
  */
 
 import type { Env } from './env';
+import { LINE_DAY_DAYS, LINE_DAYS_SQL, LINE_HOUR_DAYS, LINE_HOURS_SQL, recentDays } from './lineQueries';
 import { minuteKeyOf, dayOf, runScheduled } from './multiplexer';
 import { apiAi, apiAlertsBody } from './ai';
 import { loadStops, loadRoutes } from './staticData';
@@ -195,16 +196,11 @@ async function apiOverviewBody(env: Env): Promise<unknown> {
 }
 
 async function apiLineBody(env: Env, route: string): Promise<unknown> {
-  const today = dayOf(new Date());
+  const now = new Date();
+  const today = dayOf(now);
   const [hours, days, stops, minuteRows] = await Promise.all([
-    env.DB.prepare(
-      `SELECT day, hour, n, avg, med, p90, max, late, veh, res_n, stops_json
-       FROM line_hour WHERE route_id = ? ORDER BY day DESC, hour DESC LIMIT 72`,
-    ).bind(route).all(),
-    env.DB.prepare(
-      `SELECT day, n, avg, med, p90, max, late, veh, res_n FROM line_day
-       WHERE route_id = ? ORDER BY day DESC LIMIT 30`,
-    ).bind(route).all(),
+    env.DB.prepare(LINE_HOURS_SQL).bind(route, recentDays(now, LINE_HOUR_DAYS)).all(),
+    env.DB.prepare(LINE_DAYS_SQL).bind(route, recentDays(now, LINE_DAY_DAYS)).all(),
     loadStops(env),
     // A mai nap PERCES görbéje (D1-oldali json_extract – olcsó, cache-elt).
     // FIGYELEM: a számmal kezdődő route-kulcsokhoz idézett path kell ($."0670"),
