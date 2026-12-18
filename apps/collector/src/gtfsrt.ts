@@ -492,6 +492,11 @@ export function decodeFeed(
   return { done: pos >= payload.length, pos, entities, decoded };
 }
 
+/** Ésszerű késés (mp): −5 perc és +3 óra között. A sávon kívüli érték hibás adat, eldobjuk. */
+export function isPlausibleDelay(delay: number): boolean {
+  return delay >= -300 && delay <= 10_800;
+}
+
 /** Route-azonosító: TripDescriptor.route_id, fallback a trip_id első tagja. */
 export function resolveRouteId(tripId: string, routeId: string): string {
   if (routeId) return routeId;

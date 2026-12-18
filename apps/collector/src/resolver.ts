@@ -10,6 +10,8 @@
  * sorted trip-index, data sáv dep_secs(u32)+stop_seq(u16) párokkal).
  */
 
+import { isPlausibleDelay } from './gtfsrt';
+
 export interface PendEntry {
   t: string; // trip_id
   r: string; // route_id
@@ -208,7 +210,7 @@ export function resolveHourWeighted(
       continue;
     }
     const delay = p.e - (midnightSec + sched);
-    if (delay < -300 || delay > 10_800) {
+    if (!isPlausibleDelay(delay)) {
       failedW += p.w;
       continue;
     }
@@ -240,7 +242,7 @@ export function resolveHour(
     }
     const delay = p.e - (midnightOf(p.d) + sched);
     // ésszerű sáv: −5 perc és +3 óra között fogadunk el értéket
-    if (delay < -300 || delay > 10_800) {
+    if (!isPlausibleDelay(delay)) {
       failed++;
       continue;
     }

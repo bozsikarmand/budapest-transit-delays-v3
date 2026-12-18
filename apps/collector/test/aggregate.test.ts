@@ -25,6 +25,18 @@ describe('MinuteAccumulator', () => {
     expect(Object.keys(acc.linesCompact())).toEqual(['3470']);
   });
 
+  it('drops feed delays outside −5 minutes to +3 hours', () => {
+    const acc = new MinuteAccumulator();
+    const stopDelays = [{ stopId: 'S1', delay: 73_750 }];
+    for (const delay of [-300, 10_800, -301]) acc.addTripUpdate(tu({ routeId: 'A', delay }));
+    acc.addTripUpdate(tu({ routeId: 'A', delay: 10_801, stopDelays }));
+    acc.addTripUpdate(tu({ routeId: 'B', delay: 73_750, stopDelays }));
+    expect(acc.linesCompact()).toEqual({ A: { n: 2, avg: 5250, med: 10_800, p90: 10_800, max: 10_800, late: 1, veh: 0 } });
+    expect(acc.topStopsJson()).toEqual({});
+    expect(acc.tripUpdateCount).toBe(2);
+    expect(acc.pendingList()).toEqual([]);
+  });
+
   it('counts vehicles and keeps vehicle-only lines with n = 0', () => {
     const acc = new MinuteAccumulator();
     acc.addTripUpdate(tu({ routeId: 'A', delay: 20 }));

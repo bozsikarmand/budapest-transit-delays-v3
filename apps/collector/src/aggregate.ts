@@ -11,7 +11,7 @@
  * óránkénti gyűjtője pár száz KB marad (lásd parseChain.ts).
  */
 
-import { resolveRouteId, type AlertRecord, type TripUpdateRecord, type VehiclePositionRecord } from './gtfsrt';
+import { isPlausibleDelay, resolveRouteId, type AlertRecord, type TripUpdateRecord, type VehiclePositionRecord } from './gtfsrt';
 
 export const STOP_TOP_N = 15;
 
@@ -53,6 +53,7 @@ export class MinuteAccumulator {
       }
       return;
     }
+    if (!isPlausibleDelay(rec.delay)) return;
     let acc = this.lines.get(route);
     if (!acc) {
       acc = { delays: [], vehicles: 0 };
