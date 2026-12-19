@@ -13,6 +13,10 @@ Két korábbi verzió Cloudflare-native portja:
 (Laravel). Megtartja a gyűjtési szemléletüket (nyers réteg, deduplikáció,
 újraépítés a nyers adatból), a mutatóikat és az oldalaikat.
 
+Készült egy ASP.NET Core-port is C#-ban (Blazor, PostgreSQL):
+[budapest-transit-delays-aspnet](https://github.com/bozsikarmand/budapest-transit-delays-aspnet).
+Egyelőre helyben, Dockerben fut, nyilvános példánya nincs.
+
 **Állapot:** aktív, 2026. Éles példány: https://kesesfigyelo.armands.dev/
 (JSON: `/api/status`, ping: `/healthz`).
 

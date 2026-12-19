@@ -13,6 +13,10 @@ It is a Cloudflare-native port of two earlier versions:
 (Laravel). It keeps their collection approach (raw layer, deduplication,
 rebuild from raw data), their metrics and their pages.
 
+There is also an ASP.NET Core port in C# (Blazor, PostgreSQL):
+[budapest-transit-delays-aspnet](https://github.com/bozsikarmand/budapest-transit-delays-aspnet).
+It runs locally in Docker and has no public instance yet.
+
 **Status:** active, 2026. Live instance: https://kesesfigyelo.armands.dev/
 (JSON: `/api/status`, ping: `/healthz`).
 
