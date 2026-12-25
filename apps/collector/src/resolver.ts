@@ -194,8 +194,8 @@ export function resolveHourWeighted(
   lookup: StaticLookup,
   entries: Array<{ t: string; r: string; s: number | null; e: number; w: number }>,
   midnightSec: number,
-): { byRoute: Record<string, { n: number; sum: number; max: number; late: number }>; failedW: number } {
-  const byRoute: Record<string, { n: number; sum: number; max: number; late: number }> = {};
+): { byRoute: Record<string, { n: number; sum: number; max: number; late: number; d: number[] }>; failedW: number } {
+  const byRoute: Record<string, { n: number; sum: number; max: number; late: number; d: number[] }> = {};
   const schedCache = new Map<string, number | null>();
   let failedW = 0;
   for (const p of entries) {
@@ -215,9 +215,10 @@ export function resolveHourWeighted(
       continue;
     }
     let agg = byRoute[p.r];
-    if (!agg) agg = byRoute[p.r] = { n: 0, sum: 0, max: -Infinity, late: 0 };
+    if (!agg) agg = byRoute[p.r] = { n: 0, sum: 0, max: -Infinity, late: 0, d: [] };
     agg.n += p.w;
     agg.sum += delay * p.w;
+    for (let i = 0; i < p.w; i++) agg.d.push(delay);
     if (delay > agg.max) agg.max = delay;
     if (delay >= 300) agg.late += p.w;
   }

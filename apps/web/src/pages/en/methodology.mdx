@@ -44,7 +44,9 @@ day     line_day         permanent   figures for the service day
 
 The delay of a vehicle is the **median** of its trip’s STU delays; the line
 value is the median across vehicles, and the network value is the median across
-lines.
+lines. The hourly median and p90 are percentiles of all observations in the hour;
+the daily median is the median of the hourly medians, and the daily p90 is the
+mean of the hourly values weighted by sample size.
 
 ## Free-tier discipline
 
@@ -56,6 +58,7 @@ lines.
 ## Limitations
 
 - Raw per-vehicle rows are not kept (aggregates only) – all analyses run on the aggregated levels.
-- Delay build-up by stop is based only on delayed vehicles (≥1 min), with the top 30 stops per line.
+- The mean delay of a stop is based on the observations of all vehicles; the 30 stops with the largest total delay are kept per line and hour.
+- Before 2026-12-25 the hourly p90 was the maximum of the per-minute values, and the stop means used only vehicles at least 1 minute late, so older figures are higher.
 
 </Base>

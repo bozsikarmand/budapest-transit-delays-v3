@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MinuteAccumulator, STOP_TOP_N, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from '../src/aggregate';
+import { MinuteAccumulator, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from '../src/aggregate';
 import { decodeFeed, type TripUpdateRecord } from '../src/gtfsrt';
 import { budapestMidnightUtc, resolveHourWeighted, StaticLookup } from '../src/resolver';
 import { fixtureBuffer, fixtureBytes } from './helpers';
@@ -32,7 +32,7 @@ describe('MinuteAccumulator', () => {
     acc.addTripUpdate(tu({ routeId: 'A', delay: 10_801, stopDelays }));
     acc.addTripUpdate(tu({ routeId: 'B', delay: 73_750, stopDelays }));
     expect(acc.linesCompact()).toEqual({ A: { n: 2, avg: 5250, med: 10_800, p90: 10_800, max: 10_800, late: 1, veh: 0 } });
-    expect(acc.topStopsJson()).toEqual({});
+    expect(acc.stopsJson()).toEqual({});
     expect(acc.tripUpdateCount).toBe(2);
     expect(acc.pendingList()).toEqual([]);
   });
@@ -59,16 +59,19 @@ describe('MinuteAccumulator', () => {
     expect(acc.pendingList()).toEqual([{ t: 'P1', r: 'R', d: '20261201', s: 3, e: 1000, w: 1 }]);
   });
 
-  it('keeps the top stops by summed delay, only from delayed vehicles', () => {
+  it('sums stop delays of every vehicle and drops implausible ones', () => {
     const acc = new MinuteAccumulator();
-    const stops = Array.from({ length: STOP_TOP_N + 5 }, (_, i) => ({ stopId: `S${i}`, delay: 60 + i }));
-    acc.addTripUpdate(tu({ delay: 120, stopDelays: stops }));
-    acc.addTripUpdate(tu({ delay: 120, stopDelays: [{ stopId: 'S0', delay: 1000 }] }));
-    acc.addTripUpdate(tu({ delay: 30, stopDelays: [{ stopId: 'IGNORED', delay: 9999 }] })); // nem késett jármű
-    const top = acc.topStopsJson().R;
-    expect(top).toHaveLength(STOP_TOP_N);
-    expect(top[0]).toEqual({ stop: 'S0', sum: 1060, n: 2 });
-    expect(top.map((s) => s.stop)).not.toContain('IGNORED');
+    acc.addTripUpdate(tu({ delay: 120, stopDelays: [{ stopId: 'S0', delay: 1000 }, { stopId: 'S1', delay: 73_750 }] }));
+    acc.addTripUpdate(tu({ delay: 0, stopDelays: [{ stopId: 'S0', delay: -40 }] })); // pontos jármű is számít
+    expect(acc.stopsJson().R).toEqual([{ stop: 'S0', sum: 960, n: 2 }]);
+  });
+
+  it('puts the raw delays into the digest only', () => {
+    const acc = new MinuteAccumulator();
+    acc.addTripUpdate(tu({ delay: 40 }));
+    acc.addTripUpdate(tu({ delay: 20 }));
+    expect(acc.linesDigest().R.d).toEqual([40, 20]);
+    expect(acc.snapshotJson()).not.toContain('"d"');
   });
 
   it('truncates alerts to 20 entries, 10 routes and 120 characters', () => {
@@ -104,7 +107,7 @@ describe('one collector minute from the committed samples', () => {
     expect(res.failedW).toBe(0);
     const n = Object.values(res.byRoute).reduce((s, a) => s + a.n, 0);
     expect(n).toBe(8);
-    expect(res.byRoute['4780']).toEqual({ n: 2, sum: 42, max: 35, late: 0 });
+    expect(res.byRoute['4780']).toMatchObject({ n: 2, sum: 42, max: 35, late: 0 });
   });
 });
 
@@ -129,12 +132,12 @@ describe('stop_hour_acc merge', () => {
     ]);
   });
 
-  it('accepts the MinuteAccumulator topStopsJson output', () => {
+  it('accepts the MinuteAccumulator stopsJson output', () => {
     const acc = new MinuteAccumulator();
     acc.addTripUpdate(tu({ routeId: 'R', delay: 120, stopDelays: [{ stopId: 'S1', delay: 120 }] }));
     const hour: StopHourAcc = {};
-    mergeMinuteStops(hour, acc.topStopsJson());
-    mergeMinuteStops(hour, acc.topStopsJson());
+    mergeMinuteStops(hour, acc.stopsJson());
+    mergeMinuteStops(hour, acc.stopsJson());
     expect(stopRowsFromAcc(hour)).toEqual([{ route: 'R', stop: 'S1', sum: 240, n: 2 }]);
   });
 });

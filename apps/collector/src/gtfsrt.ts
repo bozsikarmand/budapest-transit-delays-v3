@@ -294,10 +294,7 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
   delays.sort((a, b) => a - b);
   const delay = delays[Math.floor(delays.length / 2)];
 
-  let stopDelays: Array<{ stopId: string; delay: number }> = [];
-  if (delay >= 60) {
-    stopDelays = stopBytesDelays.map((s) => ({ stopId: asText(s.b), delay: s.d }));
-  }
+  const stopDelays = stopBytesDelays.map((s) => ({ stopId: asText(s.b), delay: s.d }));
 
   return { tripId, routeId, vehicleId, startDate, delay, stopDelays, pend: null };
 }

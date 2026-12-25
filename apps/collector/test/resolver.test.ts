@@ -126,8 +126,8 @@ describe('delay resolution', () => {
       { t: trip, r: 'Q', s: seq, e: at(0), w: 1 },
       { t: 'UNKNOWN', r: 'R', s: 1, e: at(0), w: 5 },
     ], midnight);
-    expect(res.byRoute.R).toEqual({ n: 3, sum: 60 * 2 + 420, max: 420, late: 1 });
-    expect(res.byRoute.Q).toEqual({ n: 1, sum: 0, max: 0, late: 0 });
+    expect(res.byRoute.R).toEqual({ n: 3, sum: 60 * 2 + 420, max: 420, late: 1, d: [60, 60, 420] });
+    expect(res.byRoute.Q).toEqual({ n: 1, sum: 0, max: 0, late: 0, d: [0] });
     expect(res.failedW).toBe(5);
   });
 });

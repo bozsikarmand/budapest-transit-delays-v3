@@ -6,14 +6,18 @@
  *  - vehicles: járműpozíciók száma vonalanként (VP feedből)
  *  - alerts: riasztások (route lista + magyar fejléc)
  *
- * Órai megálló-toplista: line_hour.stops_json alapja. Minden percben
- * csak a top STOP_TOP_N megállót tartjuk meg vonalanként – így a META KV
- * óránkénti gyűjtője pár száz KB marad (lásd parseChain.ts).
+ * Órai megálló-toplista: line_hour.stops_json alapja. Minden jármű minden
+ * megállója számít: ha csak a késők vagy csak a perc legrosszabb megállói
+ * maradnának meg, a megállóátlag felfelé torzulna.
  */
 
 import { isPlausibleDelay, resolveRouteId, type AlertRecord, type TripUpdateRecord, type VehiclePositionRecord } from './gtfsrt';
 
-export const STOP_TOP_N = 15;
+/** Medián és 90. percentilis a nyers késésekből. */
+export function percentiles(delays: number[]): { med: number; p90: number } {
+  const sorted = Float64Array.from(delays).sort();
+  return { med: sorted[Math.floor(sorted.length / 2)] ?? 0, p90: sorted[Math.floor(sorted.length * 0.9)] ?? 0 };
+}
 
 /** Egy vonal perc-aggregátuma. */
 interface LineAcc {
@@ -62,14 +66,15 @@ export class MinuteAccumulator {
     acc.delays.push(rec.delay);
     this.tuCount++;
 
-    // megálló-gyűjtő (toplistához) – csak késéses jármű megállói érdekesek
-    if (rec.delay >= 60 && rec.stopDelays.length > 0) {
+    // megálló-gyűjtő (toplistához)
+    if (rec.stopDelays.length > 0) {
       let byStop = this.stops.get(route);
       if (!byStop) {
         byStop = new Map();
         this.stops.set(route, byStop);
       }
       for (const sd of rec.stopDelays) {
+        if (!isPlausibleDelay(sd.delay)) continue;
         let s = byStop.get(sd.stopId);
         if (!s) {
           s = { sumDelay: 0, n: 0 };
@@ -131,14 +136,12 @@ export class MinuteAccumulator {
     };
   }
 
-  /** Toplistázott megállók vonalanként (az óránkénti gyűjtőbe való). */
-  topStopsJson(): Record<string, Array<{ stop: string; sum: number; n: number }>> {
+  /** Megállónkénti késésösszegek vonalanként (az óránkénti gyűjtőbe való). */
+  stopsJson(): Record<string, Array<{ stop: string; sum: number; n: number }>> {
     const out: Record<string, Array<{ stop: string; sum: number; n: number }>> = {};
     for (const [route, byStop] of this.stops) {
       const arr = [...byStop.entries()]
-        .map(([stop, s]) => ({ stop, sum: s.sumDelay, n: s.n }))
-        .sort((a, b) => b.sum - a.sum)
-        .slice(0, STOP_TOP_N);
+        .map(([stop, s]) => ({ stop, sum: s.sumDelay, n: s.n }));
       if (arr.length > 0) out[route] = arr;
     }
     return out;
@@ -156,6 +159,15 @@ export class MinuteAccumulator {
       lines,
       alerts: this.alerts.slice(0, 20).map((a) => ({ r: a.routes.slice(0, 10), h: a.header.slice(0, 120) })),
     });
+  }
+
+  /** A digeszt vonalai: a perces mutatók és a nyers késések (d) az órai percentilisekhez. */
+  linesDigest(): Record<string, { n: number; med: number; d?: number[] }> {
+    const out: Record<string, { n: number; med: number; d?: number[] }> = this.linesCompact();
+    for (const [route, acc] of this.lines) {
+      if (acc.delays.length > 0) out[route].d = acc.delays;
+    }
+    return out;
   }
 
   /** Statikus feloldásra váró járatok (a collectban azonnal oldjuk fel). */

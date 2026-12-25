@@ -43,7 +43,9 @@ nap     line_day         végleges   a szolgáltatási nap mutatói
 ```
 
 A járműszintű késés a járat STU-késleltetéseinek **mediánja**; a vonalérték a
-járművek mediánja, a hálózati érték a vonalak mediánja.
+járművek mediánja, a hálózati érték a vonalak mediánja. Az órai medián és p90 az
+óra összes megfigyeléséből számolt percentilis; a napi medián az órai mediánok
+mediánja, a napi p90 az órai értékek mintaszámmal súlyozott átlaga.
 
 ## Free-tier fegyelem
 
@@ -55,6 +57,7 @@ járművek mediánja, a hálózati érték a vonalak mediánja.
 ## Korlátok
 
 - A per-jármű nyers sorok nem maradnak meg (csak aggregátum) – az elemzések az aggregált szinteken futnak.
-- A megálló-szintű halmozódás csak a késéses járművekből épül (≥1 perc), vonalanként top 30 megállóval.
+- A megállónkénti átlag minden jármű megfigyeléseiből készül; óránként és vonalanként a 30 legnagyobb késésösszegű megálló marad meg.
+- 2026-12-25 előtt az órai p90 a perces értékek maximuma volt, a megállóátlag pedig csak a legalább 1 percet késő járművekből készült, ezért a régebbi értékek magasabbak.
 
 </Base>

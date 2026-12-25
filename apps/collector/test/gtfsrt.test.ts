@@ -25,7 +25,6 @@ describe('TripUpdate decoding (synthetic)', () => {
     ], 'BUS42');
     const [rec] = tripUpdates(feed(T0, entity('e1', 'tu', tu)));
     expect(rec).toMatchObject({ tripId: 'T1', routeId: 'R1', vehicleId: 'BUS42', startDate: '20261201', delay: 100, pend: null });
-    // a késés >= 60 mp, így a megállónkénti késések is jönnek
     expect(rec.stopDelays).toEqual([
       { stopId: 'S1', delay: 30 },
       { stopId: 'S2', delay: 100 },
@@ -33,11 +32,11 @@ describe('TripUpdate decoding (synthetic)', () => {
     ]);
   });
 
-  it('omits per-stop delays for an on-time vehicle (< 60 s)', () => {
+  it('keeps per-stop delays for an on-time vehicle too', () => {
     const tu = tripUpdate('T1', 'R1', [stu(1, 'S1', T0 + 10, T0)]);
     const [rec] = tripUpdates(feed(T0, entity('e1', 'tu', tu)));
     expect(rec.delay).toBe(10);
-    expect(rec.stopDelays).toEqual([]);
+    expect(rec.stopDelays).toEqual([{ stopId: 'S1', delay: 10 }]);
   });
 
   it('marks trips without anchors as pending static resolution (first STU)', () => {

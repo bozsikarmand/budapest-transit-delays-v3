@@ -13,7 +13,7 @@
  *                          [fázis 5: ntfy push]
  */
 
-import { MinuteAccumulator, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from './aggregate';
+import { percentiles, MinuteAccumulator, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from './aggregate';
 import { FEED_URLS, RT_FEEDS, type RtFeedType } from './feeds';
 import type { Env } from './env';
 import { fetchRtFeed, type FetchLogEntry } from './fetcher';
@@ -152,7 +152,7 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
         arr.push(p);
         byDate.set(p.d, arr);
       }
-      const resolved: Record<string, { n: number; sum: number; max: number; late: number }> = {};
+      const resolved: Record<string, { n: number; sum: number; max: number; late: number; d: number[] }> = {};
       let failedW = 0;
       for (const [svcDate, entries] of byDate) {
         if (Date.now() - collectStartedAt > 8000) break;
@@ -163,11 +163,12 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
         failedW += r.failedW;
         for (const [route, agg] of Object.entries(r.byRoute)) {
           let cur = resolved[route];
-          if (!cur) cur = resolved[route] = { n: 0, sum: 0, max: -Infinity, late: 0 };
+          if (!cur) cur = resolved[route] = { n: 0, sum: 0, max: -Infinity, late: 0, d: [] };
           cur.n += agg.n;
           cur.sum += agg.sum;
           if (agg.max > cur.max) cur.max = agg.max;
           cur.late += agg.late;
+          cur.d.push(...agg.d);
         }
       }
       if (Object.values(resolved).some((a) => a.n > 0)) {
@@ -177,7 +178,7 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
   } catch (e) {
     console.error(`[kfg] perces feloldás hiba (${minuteKey}):`, e);
   }
-  const stopTop = acc.topStopsJson();
+  const stopTop = acc.stopsJson();
   await env.DB.prepare(
     `INSERT INTO minute_digests (minute_key, lines_json, resolved_json, stops_json, vehicles_json)
      VALUES (?, ?, ?, ?, ?)
@@ -189,7 +190,7 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
        created_at = excluded.created_at`,
   ).bind(
     minuteKey,
-    JSON.stringify({ lines: acc.linesCompact() }),
+    JSON.stringify({ lines: acc.linesDigest() }),
     resolvedJson,
     Object.keys(stopTop).length > 0 ? JSON.stringify(stopTop) : null,
     latestVehicles.length > 0 ? JSON.stringify(latestVehicles) : null,
@@ -296,7 +297,6 @@ async function taskCollect(ctx: TaskContext): Promise<void> {
 // Órai levezetés: az előző óra 60 percdoboza → line_hour
 // ---------------------------------------------------------------------------
 
-interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
 
 /** A perces digesztek felső korlátja: ennél régebbi sor akkor is törlődik,
  *  ha az órai levezetése elmaradt (CPU-limit, hiba). Enélkül a feldolgozatlan
@@ -416,7 +416,8 @@ async function hourStopRows(
   return r.results ?? [];
 }
 
-async function runRollupsFor(env: Env, day: string, hour: number): Promise<void> {
+/** Exportálva a teszthez. */
+export async function runRollupsFor(env: Env, day: string, hour: number): Promise<void> {
   const hh = String(hour).padStart(2, '0');
   const fromKey = `${day} ${hh}:00`;
   const toKey = `${day} ${hh}:59`;
@@ -428,7 +429,10 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
       `SELECT je.key AS route,
               SUM(json_extract(je.value, '$.n')) AS n,
               SUM(json_extract(je.value, '$.avg') * json_extract(je.value, '$.n')) AS sum_avg,
-              json_group_array(json_extract(je.value, '$.med')) AS meds,
+              json_group_array(json_extract(je.value, '$.med'))
+                FILTER (WHERE json_extract(je.value, '$.n') > 0) AS meds,
+              json_group_array(json_extract(je.value, '$.d'))
+                FILTER (WHERE json_extract(je.value, '$.d') IS NOT NULL) AS delays,
               MAX(json_extract(je.value, '$.p90')) AS p90,
               MAX(json_extract(je.value, '$.max')) AS max,
               SUM(json_extract(je.value, '$.late')) AS late,
@@ -437,7 +441,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
        WHERE d.minute_key BETWEEN ? AND ?
        GROUP BY je.key`,
     ).bind(fromKey, toKey).all<{
-      route: string; n: number; sum_avg: number; meds: string;
+      route: string; n: number; sum_avg: number; meds: string; delays: string;
       p90: number; max: number; late: number; veh: number;
     }>(),
     env.DB.prepare(
@@ -445,11 +449,13 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
               SUM(json_extract(je.value, '$.n')) AS n,
               SUM(json_extract(je.value, '$.sum')) AS sum,
               MAX(json_extract(je.value, '$.max')) AS max,
-              SUM(json_extract(je.value, '$.late')) AS late
+              SUM(json_extract(je.value, '$.late')) AS late,
+              json_group_array(json_extract(je.value, '$.d'))
+                FILTER (WHERE json_extract(je.value, '$.d') IS NOT NULL) AS delays
        FROM minute_digests d, json_each(json_extract(d.resolved_json, '$.routes')) je
        WHERE d.minute_key BETWEEN ? AND ?
        GROUP BY je.key`,
-    ).bind(fromKey, toKey).all<{ route: string; n: number; sum: number; max: number; late: number }>(),
+    ).bind(fromKey, toKey).all<{ route: string; n: number; sum: number; max: number; late: number; delays: string }>(),
     env.DB.prepare(
       `SELECT COALESCE(SUM(json_extract(resolved_json, '$.failed')), 0) AS failed
        FROM minute_digests WHERE minute_key BETWEEN ? AND ?`,
@@ -463,18 +469,17 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
     return;
   }
 
-  interface Agg { n: number; sumAvg: number; meds: number[]; p90: number; max: number; late: number; veh: number; res: number }
+  interface Agg { n: number; sumAvg: number; delays: number[]; med: number; p90: number; max: number; late: number; veh: number; res: number }
   const byRoute = new Map<string, Agg>();
-  const haloMeds: number[] = [];
   for (const row of lineRows) {
     const meds = JSON.parse(row.meds) as number[];
     meds.sort((a, b) => a - b);
-    const med = meds[Math.floor(meds.length / 2)] ?? 0;
-    haloMeds.push(med);
     byRoute.set(row.route, {
       n: row.n ?? 0,
       sumAvg: row.sum_avg ?? 0,
-      meds,
+      delays: (JSON.parse(row.delays) as number[][]).flat(),
+      // nyers késések nélküli (régi) digeszteknél ez a közelítés marad
+      med: meds[Math.floor(meds.length / 2)] ?? 0,
       p90: row.p90 ?? 0,
       max: row.max ?? 0,
       late: row.late ?? 0,
@@ -483,7 +488,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
     });
   }
 
-  // Statikus feloldás beszámítása (n/avg/max/late – a medián a perces mediánokból marad)
+  // Statikus feloldás beszámítása
   let resTotal = 0;
   let resFailed = 0;
   for (const row of resolved.results ?? []) {
@@ -495,7 +500,12 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
       a.max = Math.max(a.max, row.max ?? 0);
       a.late += row.late ?? 0;
       a.res += row.n ?? 0;
+      for (const d of JSON.parse(row.delays) as number[][]) a.delays.push(...d);
     }
+  }
+  // Valódi órai medián és p90: az óra összes megfigyeléséből
+  for (const a of byRoute.values()) {
+    if (a.delays.length > 0) Object.assign(a, percentiles(a.delays));
   }
   resFailed = (failedRows.results ?? [])[0]?.failed ?? 0;
   if (resTotal > 0) {
@@ -536,8 +546,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
       ).bind(
         day, hour, route, a.n,
         a.n > 0 ? Math.round(a.sumAvg / a.n) : 0,
-        a.meds[Math.floor(a.meds.length / 2)] ?? 0,
-        a.p90, a.max, a.late, a.veh,
+        a.med, a.p90, a.max, a.late, a.veh,
         stopsJson,
         a.res,
       ),
@@ -549,7 +558,7 @@ async function runRollupsFor(env: Env, day: string, hour: number): Promise<void>
 
   // Hálózati trend-doboz: 1 sor/óra
   try {
-    haloMeds.sort((x, y) => x - y);
+    const haloMeds = [...byRoute.values()].filter((a) => a.n > 0).map((a) => a.med).sort((x, y) => x - y);
     const haloMed = haloMeds.length > 0 ? haloMeds[Math.floor(haloMeds.length / 2)] : null;
     const haloLate = [...byRoute.values()].reduce((s2, a) => s2 + a.late, 0);
     const haloN = [...byRoute.values()].reduce((s2, a) => s2 + a.n, 0);
@@ -690,7 +699,9 @@ async function taskProbe(ctx: TaskContext): Promise<void> {
 /**
  * Egy nap line_day sorai a line_hour sorokból (?1 = nap, YYYY-MM-DD).
  * - avg: az órai átlagok n-nel súlyozott átlaga
- * - med: az órai mediánok mediánja (alsó középső elem, mint korábban)
+ * - med: az órai mediánok mediánja (megfigyelés nélküli órák nélkül)
+ * - p90: az órai percentilisek n-nel súlyozott átlaga (közelítés: a nyers
+ *   késések csak az óra lezárásáig maradnak meg)
  * - stops_json: vonalanként a 30 legnagyobb késésösszegű megálló
  * Exportálva, hogy kézi pótláshoz (wrangler d1 execute) is használható legyen.
  */
@@ -702,12 +713,13 @@ WITH h AS (
 agg AS (
   SELECT route_id, SUM(n) AS n,
          CASE WHEN SUM(n) > 0 THEN CAST(ROUND(SUM(avg * n) * 1.0 / SUM(n)) AS INTEGER) ELSE 0 END AS avg,
-         MAX(p90) AS p90, MAX(max) AS max, SUM(late) AS late, SUM(veh) AS veh,
-         SUM(res_n) AS res_n, COUNT(*) AS cnt
+         CASE WHEN SUM(n) > 0 THEN CAST(ROUND(SUM(p90 * n) * 1.0 / SUM(n)) AS INTEGER) ELSE 0 END AS p90,
+         MAX(max) AS max, SUM(late) AS late, SUM(veh) AS veh,
+         SUM(res_n) AS res_n, SUM(n > 0) AS cnt
   FROM h GROUP BY route_id
 ),
 medr AS (
-  SELECT route_id, med, ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY med) AS rn FROM h
+  SELECT route_id, med, ROW_NUMBER() OVER (PARTITION BY route_id ORDER BY med) AS rn FROM h WHERE n > 0
 ),
 st AS (
   SELECT h.route_id, json_extract(s.value, '$.stop') AS stop,
