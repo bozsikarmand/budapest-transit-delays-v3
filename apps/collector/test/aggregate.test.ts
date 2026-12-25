@@ -5,7 +5,7 @@ import { budapestMidnightUtc, resolveHourWeighted, StaticLookup } from '../src/r
 import { fixtureBuffer, fixtureBytes } from './helpers';
 
 const tu = (p: Partial<TripUpdateRecord>): TripUpdateRecord => ({
-  tripId: 'T', routeId: 'R', vehicleId: '', startDate: '20261201', delay: 0, stopDelays: [], pend: null, ...p,
+  tripId: 'T', routeId: 'R', vehicleId: '', startDate: '20261201', delay: 0, stopDelays: () => [], pend: null, ...p,
 });
 
 describe('MinuteAccumulator', () => {
@@ -27,7 +27,7 @@ describe('MinuteAccumulator', () => {
 
   it('drops feed delays outside −5 minutes to +3 hours', () => {
     const acc = new MinuteAccumulator();
-    const stopDelays = [{ stopId: 'S1', delay: 73_750 }];
+    const stopDelays = () => [{ stopId: 'S1', delay: 73_750 }];
     for (const delay of [-300, 10_800, -301]) acc.addTripUpdate(tu({ routeId: 'A', delay }));
     acc.addTripUpdate(tu({ routeId: 'A', delay: 10_801, stopDelays }));
     acc.addTripUpdate(tu({ routeId: 'B', delay: 73_750, stopDelays }));
@@ -59,14 +59,14 @@ describe('MinuteAccumulator', () => {
     expect(acc.pendingList()).toEqual([{ t: 'P1', r: 'R', d: '20261201', s: 3, e: 1000, w: 1 }]);
   });
 
-  it('samples the stops of every 4th vehicle, late or not, and drops implausible delays', () => {
+  it('samples the stops of every 8th vehicle, late or not, and drops implausible delays', () => {
     const acc = new MinuteAccumulator(1);
     for (let i = 0; i < 2 * STOP_SAMPLE; i++) {
       const late = i === 1;
-      acc.addTripUpdate(tu({ delay: late ? 120 : 0, stopDelays: [{ stopId: 'S0', delay: late ? 1000 : -i }, { stopId: 'S1', delay: 73_750 }] }));
+      acc.addTripUpdate(tu({ delay: late ? 120 : 0, stopDelays: () => [{ stopId: 'S0', delay: late ? 1000 : -i }, { stopId: 'S1', delay: 73_750 }] }));
     }
-    // az 1. és az 5. indexű jármű; az utóbbi pontos, mégis számít
-    expect(acc.stopsJson().R).toEqual([{ stop: 'S0', sum: 995, n: 2 }]);
+    // az 1. és a 9. indexű jármű; az utóbbi pontos, mégis számít
+    expect(acc.stopsJson().R).toEqual([{ stop: 'S0', sum: 991, n: 2 }]);
   });
 
   it('puts the raw delays into the digest only', () => {
@@ -137,7 +137,7 @@ describe('stop_hour_acc merge', () => {
 
   it('accepts the MinuteAccumulator stopsJson output', () => {
     const acc = new MinuteAccumulator(0);
-    acc.addTripUpdate(tu({ routeId: 'R', delay: 120, stopDelays: [{ stopId: 'S1', delay: 120 }] }));
+    acc.addTripUpdate(tu({ routeId: 'R', delay: 120, stopDelays: () => [{ stopId: 'S1', delay: 120 }] }));
     const hour: StopHourAcc = {};
     mergeMinuteStops(hour, acc.stopsJson());
     mergeMinuteStops(hour, acc.stopsJson());

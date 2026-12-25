@@ -25,7 +25,7 @@ describe('TripUpdate decoding (synthetic)', () => {
     ], 'BUS42');
     const [rec] = tripUpdates(feed(T0, entity('e1', 'tu', tu)));
     expect(rec).toMatchObject({ tripId: 'T1', routeId: 'R1', vehicleId: 'BUS42', startDate: '20261201', delay: 100, pend: null });
-    expect(rec.stopDelays).toEqual([
+    expect(rec.stopDelays()).toEqual([
       { stopId: 'S1', delay: 30 },
       { stopId: 'S2', delay: 100 },
       { stopId: 'S3', delay: 300 },
@@ -36,7 +36,7 @@ describe('TripUpdate decoding (synthetic)', () => {
     const tu = tripUpdate('T1', 'R1', [stu(1, 'S1', T0 + 10, T0)]);
     const [rec] = tripUpdates(feed(T0, entity('e1', 'tu', tu)));
     expect(rec.delay).toBe(10);
-    expect(rec.stopDelays).toEqual([{ stopId: 'S1', delay: 10 }]);
+    expect(rec.stopDelays()).toEqual([{ stopId: 'S1', delay: 10 }]);
   });
 
   it('marks trips without anchors as pending static resolution (first STU)', () => {
@@ -160,7 +160,7 @@ describe('committed BKK samples (fixtures/rt)', () => {
     expect(recs.every((r) => r.startDate === '20261201')).toBe(true);
     const d = recs.find((r) => r.tripId === 'D26927137')!;
     expect(d.delay).toBe(246);
-    expect(d.stopDelays).toHaveLength(6);
+    expect(d.stopDelays()).toHaveLength(6);
   });
 
   it('VehiclePositions: 24 vehicles inside Budapest', () => {

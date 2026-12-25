@@ -7,18 +7,19 @@
  *  - alerts: riasztások (route lista + magyar fejléc)
  *
  * Órai megálló-toplista: line_hour.stops_json alapja. A járművek véletlen
- * negyedének (STOP_SAMPLE) minden megállója számít, késéstől függetlenül: ha csak a késők vagy csak a perc legrosszabb megállói
- * maradnának meg, a megállóátlag felfelé torzulna.
+ * nyolcadának (STOP_SAMPLE) minden megállója számít, késéstől függetlenül:
+ * ha csak a késők vagy csak a perc legrosszabb megállói maradnának meg, a
+ * megállóátlag felfelé torzulna.
  */
 
 import { isPlausibleDelay, resolveRouteId, type AlertRecord, type TripUpdateRecord, type VehiclePositionRecord } from './gtfsrt';
 
 /**
  * Percenként minden ennyiedik jármű megállóit gyűjtjük. Az összes jármű
- * ~110 KB/perc lenne (éles mérés, 2026-12-25), ami a 10 ms-os CPU-keretet
+ * ~110 KB/perc lenne már éjjel is (éles mérés, 2026-12-25), ami a 10 ms-os CPU-keretet
  * veszélyezteti. A kezdőpont percenként véletlen, így a minta nem torzít.
  */
-export const STOP_SAMPLE = 4;
+export const STOP_SAMPLE = 8;
 
 /** Medián és 90. percentilis a nyers késésekből. */
 export function percentiles(delays: number[]): { med: number; p90: number } {
@@ -77,13 +78,13 @@ export class MinuteAccumulator {
     acc.delays.push(rec.delay);
 
     // megálló-gyűjtő (toplistához)
-    if (rec.stopDelays.length > 0 && this.tuCount % STOP_SAMPLE === this.stopPhase) {
+    if (this.tuCount % STOP_SAMPLE === this.stopPhase) {
       let byStop = this.stops.get(route);
       if (!byStop) {
         byStop = new Map();
         this.stops.set(route, byStop);
       }
-      for (const sd of rec.stopDelays) {
+      for (const sd of rec.stopDelays()) {
         if (!isPlausibleDelay(sd.delay)) continue;
         let s = byStop.get(sd.stopId);
         if (!s) {

@@ -91,8 +91,8 @@ export interface TripUpdateRecord {
   startDate: string;
   /** A jármű késése: az STU késleltetések mediánja (mp); null = menetrendi horgony hiányzik. */
   delay: number | null;
-  /** Megállónkénti késleltetés a toplistához. */
-  stopDelays: Array<{ stopId: string; delay: number }>;
+  /** Megállónkénti késleltetés a toplistához; csak hívásra dekódol, mert a legtöbb járműnél nem kell. */
+  stopDelays: () => Array<{ stopId: string; delay: number }>;
   /** Későbbi statikus feloldáshoz: első ismert becsült indulás. */
   pend: { stopSeq: number | null; estDep: number } | null;
 }
@@ -289,12 +289,12 @@ function decodeTripUpdate(bytes: Uint8Array): TripUpdateRecord | null {
       if (est !== null) pend = { stopSeq: firstStu.stopSeq, estDep: est };
     }
     if (pend === null) return null;
-    return { tripId, routeId, vehicleId, startDate, delay: null, stopDelays: [], pend };
+    return { tripId, routeId, vehicleId, startDate, delay: null, stopDelays: () => [], pend };
   }
   delays.sort((a, b) => a - b);
   const delay = delays[Math.floor(delays.length / 2)];
 
-  const stopDelays = stopBytesDelays.map((s) => ({ stopId: asText(s.b), delay: s.d }));
+  const stopDelays = () => stopBytesDelays.map((s) => ({ stopId: asText(s.b), delay: s.d }));
 
   return { tripId, routeId, vehicleId, startDate, delay, stopDelays, pend: null };
 }
