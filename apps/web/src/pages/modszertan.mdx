@@ -57,7 +57,7 @@ mediánja, a napi p90 az órai értékek mintaszámmal súlyozott átlaga.
 ## Korlátok
 
 - A per-jármű nyers sorok nem maradnak meg (csak aggregátum) – az elemzések az aggregált szinteken futnak.
-- A megállónkénti átlag minden jármű megfigyeléseiből készül; óránként és vonalanként a 30 legnagyobb késésösszegű megálló marad meg.
+- A megállónkénti átlag a járművek percenként véletlenszerűen kiválasztott negyedéből készül, a késésüktől függetlenül; óránként és vonalanként a 30 legnagyobb késésösszegű megálló marad meg.
 - 2026-12-25 előtt az órai p90 a perces értékek maximuma volt, a megállóátlag pedig csak a legalább 1 percet késő járművekből készült, ezért a régebbi értékek magasabbak.
 
 </Base>

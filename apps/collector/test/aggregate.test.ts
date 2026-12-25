@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MinuteAccumulator, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from '../src/aggregate';
+import { MinuteAccumulator, STOP_SAMPLE, mergeMinuteStops, stopRowsFromAcc, type StopHourAcc } from '../src/aggregate';
 import { decodeFeed, type TripUpdateRecord } from '../src/gtfsrt';
 import { budapestMidnightUtc, resolveHourWeighted, StaticLookup } from '../src/resolver';
 import { fixtureBuffer, fixtureBytes } from './helpers';
@@ -59,11 +59,14 @@ describe('MinuteAccumulator', () => {
     expect(acc.pendingList()).toEqual([{ t: 'P1', r: 'R', d: '20261201', s: 3, e: 1000, w: 1 }]);
   });
 
-  it('sums stop delays of every vehicle and drops implausible ones', () => {
-    const acc = new MinuteAccumulator();
-    acc.addTripUpdate(tu({ delay: 120, stopDelays: [{ stopId: 'S0', delay: 1000 }, { stopId: 'S1', delay: 73_750 }] }));
-    acc.addTripUpdate(tu({ delay: 0, stopDelays: [{ stopId: 'S0', delay: -40 }] })); // pontos jármű is számít
-    expect(acc.stopsJson().R).toEqual([{ stop: 'S0', sum: 960, n: 2 }]);
+  it('samples the stops of every 4th vehicle, late or not, and drops implausible delays', () => {
+    const acc = new MinuteAccumulator(1);
+    for (let i = 0; i < 2 * STOP_SAMPLE; i++) {
+      const late = i === 1;
+      acc.addTripUpdate(tu({ delay: late ? 120 : 0, stopDelays: [{ stopId: 'S0', delay: late ? 1000 : -i }, { stopId: 'S1', delay: 73_750 }] }));
+    }
+    // az 1. és az 5. indexű jármű; az utóbbi pontos, mégis számít
+    expect(acc.stopsJson().R).toEqual([{ stop: 'S0', sum: 995, n: 2 }]);
   });
 
   it('puts the raw delays into the digest only', () => {
@@ -133,7 +136,7 @@ describe('stop_hour_acc merge', () => {
   });
 
   it('accepts the MinuteAccumulator stopsJson output', () => {
-    const acc = new MinuteAccumulator();
+    const acc = new MinuteAccumulator(0);
     acc.addTripUpdate(tu({ routeId: 'R', delay: 120, stopDelays: [{ stopId: 'S1', delay: 120 }] }));
     const hour: StopHourAcc = {};
     mergeMinuteStops(hour, acc.stopsJson());
